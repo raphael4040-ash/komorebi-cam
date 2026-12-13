@@ -37,12 +37,17 @@
       <canvas id="fxLeak" class="fx-leak"></canvas>
       <canvas id="fxGrain" class="fx-grain"></canvas>
       <canvas id="overlay"></canvas>
+      <div id="grid" class="grid-lines hidden"></div>
+      <div id="level" class="level hidden"><i></i></div>
+      <div id="focusRing" class="focus-ring hidden"></div>
+      <div id="toast" class="toast hidden"></div>
       <div class="vignette"></div>
       <div id="flash" class="flash"></div>
 
       <!-- 촬영 도구: 플래시, 타이머, 밝기 -->
       <div id="tools" class="tools hidden">
         <button id="aspectBtn" class="chip" aria-label="화면비">3:4</button>
+        <button id="lensBtn" class="chip hidden" aria-label="렌즈 바꾸기">렌즈</button>
         <button id="flashBtn" class="chip hidden" aria-label="플래시">
           <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
           <span id="flashState">끔</span>
@@ -148,9 +153,22 @@
           <label class="switch"><input type="checkbox" id="autoSaveOn"><span></span></label>
         </div>
         <div class="row">
+          <span>격자선</span>
+          <label class="switch"><input type="checkbox" id="gridOn"><span></span></label>
+        </div>
+        <div class="row">
+          <span>수평계</span>
+          <label class="switch"><input type="checkbox" id="levelOn"><span></span></label>
+        </div>
+        <div class="row">
+          <span>앞 카메라 사진을 화면에 보이는 대로(좌우 반전) 저장</span>
+          <label class="switch"><input type="checkbox" id="mirrorFrontOn"><span></span></label>
+        </div>
+        <div class="row">
           <span>효과 없는 원본도 함께 저장</span>
           <label class="switch"><input type="checkbox" id="saveOriginalOn"><span></span></label>
         </div>
+        <small class="hint">화면을 톡 누르면 그 자리에 초점을 맞추고, 셔터를 꾹 누르고 있으면 최대 8장까지 연속으로 찍혀요. 휴대폰을 옆으로 눕혀 찍으면 사진도 가로로 저장돼요.</small>
         <small class="hint">자동 저장한 사진은 Download 폴더에 들어가고 갤러리에서도 보여요. 처음에 Chrome이 "여러 파일 다운로드"를 허용할지 물으면 허용을 눌러 주세요.</small>
       </section>
 

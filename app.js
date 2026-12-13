@@ -35,7 +35,11 @@
     autoSave: true,
     aspect: '3:4',
     fxPreview: true,
-    saveOriginal: false
+    saveOriginal: false,
+    grid: false,
+    level: false,
+    mirrorFront: true,
+    lensId: ''
   };
   let S;
   try {
@@ -108,6 +112,8 @@
     halfFirst = null; // 카메라가 바뀌면 하프 프레임 첫 칸은 버려요
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null;
+    releaseAwake();
+    clearTimeout(focusReset);
     track = null;
     caps = {};
     video.srcObject = null;
@@ -127,15 +133,19 @@
       }
       showCamMsg('카메라를 켜는 중이에요…', false);
       stopCamera();
+      const useLens = S.facing === 'environment' && S.lensId;
       const want = {
         audio: false,
-        video: { facingMode: { ideal: S.facing }, width: { ideal: 2560 }, height: { ideal: 1920 } }
+        video: Object.assign(
+          useLens ? { deviceId: { exact: S.lensId } } : { facingMode: { ideal: S.facing } },
+          { width: { ideal: 2560 }, height: { ideal: 1920 } })
       };
       try {
         stream = await navigator.mediaDevices.getUserMedia(want);
       } catch (e) {
-        if (e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError')) {
-          // 해상도 요구를 빼고 한 번 더
+        if (e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError' || e.name === 'NotFoundError')) {
+          // 고른 렌즈가 없어졌거나 해상도를 못 맞추면 기본 카메라로 한 번 더
+          if (useLens) { S.lensId = ''; save(); }
           stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: S.facing } });
         } else {
           throw e;
@@ -149,6 +159,8 @@
       video.dataset.mirror = isFront ? '1' : '';
       hideCamMsg();
       readCaps();
+      keepAwake();
+      findLenses();
     } catch (e) {
       stopCamera();
       const name = e && e.name;
@@ -175,7 +187,8 @@
     caps = {
       zoom: range(c.zoom),
       torch: !!c.torch,
-      exposure: range(c.exposureCompensation)
+      exposure: range(c.exposureCompensation),
+      focus: Array.isArray(c.focusMode) ? c.focusMode : []
     };
     zoom = caps.zoom ? clamp(1, caps.zoom.min, caps.zoom.max) : 1;
     if (caps.zoom) applyTrack({ zoom });
@@ -234,6 +247,156 @@
     startGrain();
   });
 
+  // ---------- 화면 꺼짐 막기 ----------
+  let wakeLock = null;
+  async function keepAwake() {
+    try {
+      if (!('wakeLock' in navigator) || wakeLock || document.hidden) return;
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch (e) { wakeLock = null; }
+  }
+  function releaseAwake() {
+    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  }
+
+  // ---------- 후면 렌즈 바꾸기 (광각, 초광각 등을 웹에 따로 보여 주는 휴대폰만) ----------
+  let lenses = [];
+  async function findLenses() {
+    lenses = [];
+    try {
+      if (!isFront && navigator.mediaDevices.enumerateDevices) {
+        const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+        lenses = all.filter((d) => {
+          let facing = [];
+          try { facing = (d.getCapabilities && d.getCapabilities().facingMode) || []; } catch (e) { facing = []; }
+          if (facing.includes('environment')) return true;
+          if (facing.includes('user')) return false;
+          return /back|rear|environment|후면/i.test(d.label);
+        });
+      }
+    } catch (e) { lenses = []; }
+    syncTools();
+  }
+  $('lensBtn').addEventListener('click', () => {
+    if (lenses.length < 2) return;
+    const cur = track && track.getSettings ? track.getSettings().deviceId : S.lensId;
+    const i = lenses.findIndex((d) => d.deviceId === cur);
+    S.lensId = lenses[(i + 1) % lenses.length].deviceId;
+    save();
+    startCamera();
+  });
+  function lensLabel() {
+    const cur = track && track.getSettings ? track.getSettings().deviceId : '';
+    const i = lenses.findIndex((d) => d.deviceId === cur);
+    return '렌즈 ' + (i >= 0 ? i + 1 : 1) + '/' + lenses.length;
+  }
+
+  // ---------- 터치로 초점 맞추기 ----------
+  let focusReset = 0;
+  let focusWarned = false;
+  function focusSupported() {
+    const sc = navigator.mediaDevices && navigator.mediaDevices.getSupportedConstraints
+      ? navigator.mediaDevices.getSupportedConstraints() : {};
+    return !!sc.pointsOfInterest && caps.focus && caps.focus.length > 0;
+  }
+  function focusAt(clientX, clientY) {
+    if (!stream || !video.videoWidth) return;
+    const r = finder.getBoundingClientRect();
+    if (!focusSupported()) {
+      if (!focusWarned) { focusWarned = true; toast('이 휴대폰은 웹에서 터치 초점을 쓸 수 없어서 자동 초점으로 찍혀요'); }
+      return;
+    }
+    // 화면 위치를 카메라 영상 위치로 바꿔요 (좌우 반전, 디지털 줌, 꽉 채우기 잘림 고려)
+    const d = digitalZoom();
+    const mx = video.dataset.mirror ? -d : d;
+    const dx = (clientX - (r.left + r.width / 2)) / mx;
+    const dy = (clientY - (r.top + r.height / 2)) / d;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const k = Math.max(r.width / vw, r.height / vh);
+    const x = clamp((vw / 2 + dx / k) / vw, 0, 1);
+    const y = clamp((vh / 2 + dy / k) / vh, 0, 1);
+    const mode = caps.focus.includes('single-shot') ? 'single-shot' : caps.focus.includes('continuous') ? 'continuous' : caps.focus[0];
+    applyTrack({ pointsOfInterest: [{ x, y }], focusMode: mode });
+    const ring = $('focusRing');
+    ring.style.left = (clientX - r.left) + 'px';
+    ring.style.top = (clientY - r.top) + 'px';
+    ring.classList.remove('hidden', 'on'); void ring.offsetWidth; ring.classList.add('on');
+    clearTimeout(focusReset);
+    // 잠시 뒤 다시 자동 초점으로
+    focusReset = setTimeout(() => {
+      ring.classList.add('hidden');
+      if (caps.focus.includes('continuous')) applyTrack({ focusMode: 'continuous' });
+    }, 5000);
+  }
+
+  // ---------- 짧은 안내 ----------
+  let toastTimer = 0;
+  function toast(text, ms) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    if (ms !== 0) toastTimer = setTimeout(() => el.classList.add('hidden'), ms || 2600);
+  }
+  function hideToast() { clearTimeout(toastTimer); $('toast').classList.add('hidden'); }
+
+  // ---------- 기울기: 수평계와 가로 사진 ----------
+  // 휴대폰을 옆으로 눕혀 찍으면 사진도 가로로 세워 줘요
+  let tilt = null;      // 화면 기준으로 휴대폰이 시계 방향으로 돈 각도
+  let holdRot = 0;      // 0, 90, 180, 270
+  let gx = 0, gy = 0, gz = 0;
+  function screenAngle() {
+    const a = (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number') ? window.screen.orientation.angle
+      : (typeof window.orientation === 'number' ? window.orientation : 0);
+    return a || 0;
+  }
+  window.addEventListener('devicemotion', (e) => {
+    const g = e.accelerationIncludingGravity;
+    if (!g || g.x == null || g.y == null) return;
+    // 흔들림을 줄이려고 조금씩 따라가요
+    gx += (g.x - gx) * 0.2; gy += (g.y - gy) * 0.2; gz += ((g.z || 0) - gz) * 0.2;
+    const inPlane = Math.hypot(gx, gy);
+    if (inPlane < 3.5) { tilt = null; updateLevel(); return; } // 거의 눕혀 놓은 상태
+    let t = -Math.atan2(gx, gy) * 180 / Math.PI + screenAngle();
+    t = ((t % 360) + 540) % 360 - 180; // -180 ~ 180
+    tilt = t;
+    // 45도에서 왔다 갔다 하지 않도록 10도 여유를 둬요
+    const snap = ((Math.round(t / 90) * 90) % 360 + 360) % 360;
+    const diff = Math.abs((((t - holdRot) % 360) + 540) % 360 - 180);
+    if (diff > 55) holdRot = snap;
+    updateLevel();
+  });
+  let levelRaf = 0;
+  function updateLevel() {
+    if (levelRaf) return;
+    levelRaf = requestAnimationFrame(() => {
+      levelRaf = 0;
+      const el = $('level');
+      const show = S.level && !!stream && tilt !== null;
+      el.classList.toggle('hidden', !show);
+      if (!show) return;
+      const off = (((tilt - holdRot) % 360) + 540) % 360 - 180;
+      el.style.transform = `translate(-50%, -50%) rotate(${(-tilt).toFixed(1)}deg)`;
+      el.classList.toggle('ok', Math.abs(off) < 1);
+    });
+  }
+
+  // 화면에 보이던 그대로(앞 카메라는 거울처럼) 만든 뒤, 휴대폰을 돌린 만큼 세워요
+  function orient(src, mirrorShown, rot, flipAfter) {
+    const c = document.createElement('canvas');
+    const swap = rot === 90 || rot === 270;
+    c.width = swap ? src.height : src.width;
+    c.height = swap ? src.width : src.height;
+    const x = c.getContext('2d');
+    if (flipAfter) { x.translate(c.width, 0); x.scale(-1, 1); }
+    x.translate(c.width / 2, c.height / 2);
+    x.rotate(rot * Math.PI / 180);
+    if (mirrorShown) x.scale(-1, 1);
+    x.drawImage(src, -src.width / 2, -src.height / 2);
+    return c;
+  }
+
   // ---------- 줌 ----------
   const DIGITAL_MAX = 4;
   const zoomRange = () => caps.zoom ? { min: caps.zoom.min, max: caps.zoom.max } : { min: 1, max: DIGITAL_MAX };
@@ -266,8 +429,11 @@
   // 두 손가락으로 벌리고 오므려서 확대, 축소
   const pts = new Map();
   let pinch = null;
+  let tap = null;
   finder.addEventListener('pointerdown', (e) => {
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    tap = (pts.size === 1 && !e.target.closest('button, input, label, .ev-bar'))
+      ? { x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId } : null;
     if (pts.size === 2) {
       const [a, b] = [...pts.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, z: zoom };
@@ -276,14 +442,20 @@
   finder.addEventListener('pointermove', (e) => {
     if (!pts.has(e.pointerId)) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (tap && (pts.size > 1 || Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 12)) tap = null;
     if (pinch && pts.size === 2 && stream) {
       const [a, b] = [...pts.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       setZoom(pinch.z * d / pinch.d);
     }
   });
-  const endPt = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
-  finder.addEventListener('pointerup', endPt);
+  const endPt = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; if (e.type !== 'pointerup') tap = null; };
+  finder.addEventListener('pointerup', (e) => {
+    const t = tap;
+    tap = null;
+    endPt(e);
+    if (t && t.id === e.pointerId && Date.now() - t.t < 500 && pts.size === 0) focusAt(e.clientX, e.clientY);
+  });
   finder.addEventListener('pointercancel', endPt);
   finder.addEventListener('pointerleave', endPt);
 
@@ -348,6 +520,10 @@
     $('flashState').textContent = S.flash ? '켬' : '끔';
     $('timerBtn').classList.toggle('on', S.timer > 0);
     $('timerState').textContent = S.timer ? S.timer + '초' : '끔';
+    $('lensBtn').classList.toggle('hidden', !live || isFront || lenses.length < 2);
+    if (lenses.length > 1) $('lensBtn').textContent = lensLabel();
+    $('grid').classList.toggle('hidden', !live || !S.grid);
+    updateLevel();
     setZoom(zoom);
   }
 
@@ -528,6 +704,9 @@
   bindSwitch('soundOn', 'sound');
   bindSwitch('autoSaveOn', 'autoSave');
   bindSwitch('fxPreviewOn', 'fxPreview');
+  bindSwitch('gridOn', 'grid');
+  bindSwitch('levelOn', 'level');
+  bindSwitch('mirrorFrontOn', 'mirrorFront');
   bindSwitch('saveOriginalOn', 'saveOriginal');
 
   $('stampDate').addEventListener('change', (e) => { S.stampDate = e.target.value; save(); syncUI(); });
@@ -545,6 +724,9 @@
     $('soundOn').checked = S.sound;
     $('autoSaveOn').checked = S.autoSave;
     $('fxPreviewOn').checked = S.fxPreview;
+    $('gridOn').checked = S.grid;
+    $('levelOn').checked = S.level;
+    $('mirrorFrontOn').checked = S.mirrorFront;
     $('saveOriginalOn').checked = S.saveOriginal;
     setSeg('aspect', S.aspect);
     $('aspectBtn').textContent = ASPECT_LABEL[S.aspect];
@@ -721,6 +903,20 @@
     }
   }
 
+  // 한 장 현상하기: 앞 카메라 좌우 반전 설정과 휴대폰 방향을 반영해요
+  function developShot(shot, seed) {
+    const r = ASPECTS[S.aspect] || 0.75;
+    const keepMirror = shot.mirrorShown && S.mirrorFront;
+    if (!shot.rot) {
+      return takeFrom(shot.frame, shot.frame.width, shot.frame.height, {
+        mirror: keepMirror, bright: shot.bright, aspect: r, seed, withOriginal: S.saveOriginal
+      });
+    }
+    const up = orient(shot.frame, shot.mirrorShown, shot.rot, shot.mirrorShown && !S.mirrorFront);
+    const aspect = (shot.rot === 90 || shot.rot === 270) ? 1 / r : r;
+    return takeFrom(up, up.width, up.height, { mirror: false, bright: shot.bright, aspect, seed, withOriginal: S.saveOriginal });
+  }
+
   // 가운데를 잘라 한 칸 만들기
   function cropPanel(src, aspect, mirror) {
     let cw = src.width, ch = cw / aspect;
@@ -776,11 +972,11 @@
       busy = false;
     }
     if (!frame) { alert('사진을 찍지 못했어요. 다시 눌러 주세요.'); return; }
-    const mirror = !!video.dataset.mirror;
+    const shot = { frame, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright() };
     const seed = nextSeed;
     let rec;
     if (S.aspect === 'half') {
-      const panel = cropPanel(frame, ASPECTS.half, mirror);
+      const panel = cropPanel(frame, ASPECTS.half, shot.mirrorShown && S.mirrorFront);
       if (!halfFirst) {
         // 첫 칸은 들고 있다가 두 번째 칸을 찍으면 한 장으로 합쳐요
         halfFirst = { panel };
@@ -790,12 +986,10 @@
       const both = composeHalf(halfFirst.panel, panel);
       halfFirst = null;
       rec = await takeFrom(both, both.width, both.height, {
-        mirror: false, bright: swBright(), aspect: both.width / both.height, seed, withOriginal: S.saveOriginal
+        mirror: false, bright: shot.bright, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal
       });
     } else {
-      rec = await takeFrom(frame, frame.width, frame.height, {
-        mirror, bright: swBright(), aspect: ASPECTS[S.aspect], seed, withOriginal: S.saveOriginal
-      });
+      rec = await developShot(shot, seed);
     }
     nextSeed = newSeed();
     syncUI();
@@ -837,8 +1031,85 @@
     step();
   }
 
+  // 셔터를 꾹 누르고 있으면 연속 촬영 (최대 BURST_MAX장)
+  const BURST_MAX = 8;
+  let holdTimer = 0;
+  let burst = null;
+  let skipClick = false;
+  function canBurst() { return !!stream && !!video.videoWidth && !busy && !countdown && S.aspect !== 'half' && !burstBusy; }
+  let burstBusy = false;
+  shutter.addEventListener('pointerdown', () => {
+    clearTimeout(holdTimer);
+    skipClick = false;
+    if (!canBurst()) return;
+    holdTimer = setTimeout(startBurst, 450);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => shutter.addEventListener(ev, () => {
+    clearTimeout(holdTimer);
+    if (burst) stopBurst();
+  }));
+  shutter.addEventListener('contextmenu', (e) => e.preventDefault());
+  function startBurst() {
+    if (!canBurst()) return;
+    Sound.unlock();
+    skipClick = true;
+    burst = { shots: [], t: 0 };
+    shutter.classList.add('counting');
+    const grab = () => {
+      if (!burst) return;
+      if (burst.shots.length >= BURST_MAX) { stopBurst(); return; }
+      if (S.sound) Sound.shutter();
+      const f = $('flash');
+      f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
+      // 메모리를 아끼려고 연속 촬영은 조금 작게 떠 둬요
+      const frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
+      const k = Math.min(1, 2048 / Math.max(frame.width, frame.height));
+      let small = frame;
+      if (k < 1) {
+        small = document.createElement('canvas');
+        small.width = Math.round(frame.width * k); small.height = Math.round(frame.height * k);
+        small.getContext('2d').drawImage(frame, 0, 0, small.width, small.height);
+      }
+      burst.shots.push({ frame: small, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright() });
+      toast(`연속 촬영 ${burst.shots.length}장`, 0);
+      burst.t = setTimeout(grab, 330);
+    };
+    grab();
+  }
+  async function stopBurst() {
+    const b = burst;
+    burst = null;
+    if (!b) return;
+    clearTimeout(b.t);
+    shutter.classList.remove('counting');
+    burstBusy = true;
+    let last = null;
+    for (let i = 0; i < b.shots.length; i++) {
+      toast(`현상 중 ${i + 1}/${b.shots.length}`, 0);
+      const rec = await developShot(b.shots[i], nextSeed);
+      nextSeed = newSeed();
+      b.shots[i] = null;
+      if (rec) last = rec;
+    }
+    burstBusy = false;
+    hideToast();
+    if (last) toast(`${b.shots.length}장을 찍었어요`);
+    syncUI();
+  }
+
+  // 키보드(블루투스 리모컨 포함)로 찍기. 볼륨 버튼은 휴대폰이 웹에 넘겨줄 때만 돼요
+  const SHUTTER_KEYS = ['Enter', ' ', 'AudioVolumeUp', 'AudioVolumeDown', 'VolumeUp', 'VolumeDown', 'Camera'];
+  document.addEventListener('keydown', (e) => {
+    if (!SHUTTER_KEYS.includes(e.key) || e.repeat) return;
+    if (sheetStack.length || (e.target && e.target.closest && e.target.closest('input, textarea, select, button'))) return;
+    e.preventDefault();
+    shutter.click();
+  });
+
   shutter.addEventListener('click', () => {
     Sound.unlock();
+    if (skipClick) { skipClick = false; return; }
+    if (burstBusy) return;
     if (countdown) { cancelCountdown(); return; }
     if (!stream || !video.videoWidth) {
       $('captureInput').click();

@@ -364,3 +364,44 @@ a.link-btn { text-decoration: none; }
 .half-badge.on { color: var(--accent); border-color: rgba(255,138,42,.6); }
 .link-btn.danger { color: #e8846c; }
 .hint { color: var(--muted); font-size: 12px; line-height: 1.45; }
+
+/* 격자선, 수평계, 초점, 안내 */
+.grid-lines {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(to right, transparent calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% + .5px), transparent calc(66.666% + .5px)),
+    linear-gradient(to bottom, transparent calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% + .5px), transparent calc(66.666% + .5px));
+}
+.level {
+  position: absolute; left: 50%; top: 50%; width: 38%; height: 0;
+  pointer-events: none; z-index: 2;
+  transform: translate(-50%, -50%);
+}
+.level i {
+  position: absolute; left: 0; right: 0; top: -1px; height: 2px;
+  background: rgba(255,255,255,.75);
+  box-shadow: 0 0 3px rgba(0,0,0,.5);
+}
+.level::before, .level::after {
+  content: ''; position: absolute; top: -6px; width: 2px; height: 12px; background: rgba(255,255,255,.75);
+}
+.level::before { left: 0; }
+.level::after { right: 0; }
+.level.ok i, .level.ok::before, .level.ok::after { background: #ffd34d; }
+.focus-ring {
+  position: absolute; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+  border: 1.5px solid #ffd34d; border-radius: 6px;
+  pointer-events: none; z-index: 3;
+}
+.focus-ring.on { animation: focusin .45s ease-out; }
+@keyframes focusin { 0% { transform: scale(1.4); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+.toast {
+  position: absolute; left: 50%; top: 50%; z-index: 5;
+  transform: translate(-50%, -50%);
+  max-width: 80%;
+  padding: 8px 14px; border-radius: 12px;
+  background: rgba(20,18,15,.72);
+  color: #f2ede4; font-size: 13px; text-align: center; line-height: 1.4;
+  pointer-events: none;
+}
+.shutter { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
