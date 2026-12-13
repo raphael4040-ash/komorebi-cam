@@ -31,7 +31,8 @@
     facing: 'environment',
     timer: 0,
     flash: false,
-    sound: true
+    sound: true,
+    autoSave: true
   };
   let S;
   try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('komorebi.settings') || '{}')); }
@@ -353,6 +354,7 @@
   bindSwitch('leakOn', 'leak');
   bindSwitch('dustOn', 'dust');
   bindSwitch('soundOn', 'sound');
+  bindSwitch('autoSaveOn', 'autoSave');
 
   $('stampDate').addEventListener('change', (e) => { S.stampDate = e.target.value; save(); syncUI(); });
   $('quickStamp').addEventListener('click', () => { S.stampOn = !S.stampOn; save(); syncUI(); });
@@ -367,6 +369,7 @@
     $('leakOn').checked = S.leak;
     $('dustOn').checked = S.dust;
     $('soundOn').checked = S.sound;
+    $('autoSaveOn').checked = S.autoSave;
     setSeg('stampColor', S.stampColor);
     setSeg('stampFormat', S.stampFormat);
     setSeg('stampDateMode', S.stampDateMode);
@@ -450,6 +453,21 @@
     thumb.style.backgroundImage = thumbUrl ? `url(${thumbUrl})` : '';
   }
 
+  // 휴대폰에 바로 내려받기 (Download 폴더 → 갤러리에도 보여요)
+  function downloadRec(rec) {
+    try {
+      const u = URL.createObjectURL(rec.blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = rec.name;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 15000);
+    } catch (e) { /* 실패해도 앨범에는 남아 있어요 */ }
+  }
+
   let busy = false;
   // photoDate: 사진이 찍힌 때 (카메라는 지금, 불러온 사진은 그 사진의 날짜)
   async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null } = {}) {
@@ -468,6 +486,7 @@
       sources.set(rec.id, { source, opts, seed });
       if (sources.size > KEEP_SOURCE) sources.delete(sources.keys().next().value);
       Album.askPersist();
+      if (S.autoSave) downloadRec(rec);
       setThumb(rec);
       thumb.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 260, easing: 'ease-out' });
       return rec;
