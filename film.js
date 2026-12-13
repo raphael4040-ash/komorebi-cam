@@ -123,7 +123,7 @@
   }
 
   // ---------- 1. 자르기 ----------
-  function cropTo(src, srcW, srcH, aspect, maxSide, mirror) {
+  function cropTo(src, srcW, srcH, aspect, maxSide, mirror, bright) {
     let cw = srcW, ch = srcW / aspect;
     if (ch > srcH) { ch = srcH; cw = srcH * aspect; }
     const sx = (srcW - cw) / 2, sy = (srcH - ch) / 2;
@@ -132,7 +132,10 @@
     const ctx = out.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     if (mirror) { ctx.translate(out.width, 0); ctx.scale(-1, 1); }
+    // 밝기 조절(기기가 노출을 못 바꿀 때 쓰는 소프트웨어 방식)
+    if (bright && Math.abs(bright - 1) > 0.001) ctx.filter = `brightness(${bright})`;
     ctx.drawImage(src, sx, sy, cw, ch, 0, 0, out.width, out.height);
+    ctx.filter = 'none';
     return out;
   }
 
@@ -474,7 +477,7 @@
     const look = LOOKS.find(l => l.id === opts.look) || LOOKS[0];
     const rand = mulberry32(opts.seed || 1);
     const aspect = opts.frame === 'polaroid' ? 1 : 3 / 4;
-    const photo = cropTo(source, srcW, srcH, aspect, opts.maxSide || 2048, opts.mirror);
+    const photo = cropTo(source, srcW, srcH, aspect, opts.maxSide || 2048, opts.mirror, opts.bright);
     applyLook(photo, look, opts.grain, rand);
     applyGrain(photo, look, opts.grain, rand);
     if (opts.leak) applyLeak(photo, rand, !!look.mono);

@@ -75,6 +75,7 @@ main {
   overflow: hidden;
   box-shadow: 0 0 0 6px #121110, 0 0 0 7px #3a352f, 0 10px 30px rgba(0,0,0,.5);
   transition: aspect-ratio .25s;
+  touch-action: none;
 }
 .finder.square {
   aspect-ratio: 1 / 1;
@@ -85,7 +86,6 @@ main {
   width: 100%; height: 100%;
   object-fit: cover;
 }
-.finder video.mirror { transform: scaleX(-1); }
 .finder canvas#overlay {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none;
@@ -269,3 +269,89 @@ main {
 }
 .banner p { margin: 0 0 8px; }
 .banner-actions { display: flex; gap: 8px; }
+
+/* 촬영 도구 */
+.tools {
+  position: absolute; top: 8px; left: 8px; z-index: 3;
+  display: flex; gap: 6px; flex-wrap: wrap;
+}
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.18);
+  background: rgba(20,18,15,.55);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  color: #e9e3d8;
+  font-size: 12px; font-family: inherit; line-height: 1;
+  cursor: pointer;
+}
+.chip.on { color: var(--accent); border-color: rgba(255,138,42,.6); }
+.chip.small { padding: 5px 9px; min-width: 40px; justify-content: center; }
+.chip.zoom {
+  position: absolute; left: 50%; bottom: 10px; z-index: 3;
+  transform: translateX(-50%);
+  min-width: 46px; justify-content: center;
+  font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.ev-bar {
+  position: absolute; left: 8px; right: 8px; top: 46px; z-index: 3;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(20,18,15,.6);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.ev-bar input { flex: 1; accent-color: var(--accent); }
+.ev-sign { color: #e9e3d8; font-size: 14px; width: 10px; text-align: center; }
+
+.countdown {
+  position: absolute; inset: 0; z-index: 4;
+  display: grid; place-items: center;
+  font-size: 120px; font-weight: 700;
+  color: rgba(255,255,255,.92);
+  text-shadow: 0 4px 24px rgba(0,0,0,.5);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.countdown.pop { animation: pop .9s ease-out; }
+@keyframes pop { 0% { transform: scale(1.3); opacity: 0; } 25% { transform: scale(1); opacity: 1; } 100% { opacity: .6; } }
+.shutter.counting span { background: var(--text); animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .55; } }
+
+.screen-flash {
+  position: fixed; inset: 0; z-index: 50;
+  background: #fffdf6; opacity: 0; pointer-events: none;
+  transition: opacity .08s;
+}
+.screen-flash.on { opacity: 1; }
+
+/* 앨범 */
+.sheet h2 small { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 4px; }
+.grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+  margin-top: 4px;
+}
+.cell {
+  aspect-ratio: 1 / 1;
+  border: 0; border-radius: 4px; padding: 0;
+  background: var(--panel-2) center / cover no-repeat;
+  cursor: pointer;
+}
+.empty { text-align: center; color: var(--muted); font-size: 14px; padding: 30px 0; margin: 0; }
+.foot.warn { color: #ffb37a; }
+
+/* 사진 보기 */
+.result-img-wrap { position: relative; }
+.nav {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 40px; height: 56px;
+  border: 0; border-radius: 10px;
+  background: rgba(20,18,15,.55); color: #fff;
+  font-size: 28px; line-height: 1; cursor: pointer;
+}
+.nav.prev { left: 6px; }
+.nav.next { right: 6px; }
+.result-sub { display: flex; justify-content: center; margin-top: 8px; }
+.link-btn.danger { color: #e8846c; }
+.hint { color: var(--muted); font-size: 12px; line-height: 1.45; }
