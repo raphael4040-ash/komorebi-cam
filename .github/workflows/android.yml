@@ -24,7 +24,7 @@ jobs:
     env:
       # 저장소 Settings > Secrets and variables > Actions 에 넣는 비밀번호
       KOMOREBI_KEY_PASSWORD: ${{ secrets.APK_KEY_PASSWORD }}
-      KOMOREBI_KEYSTORE: ${{ github.workspace }}/../komorebi.p12
+      KEYSTORE_PATH: ${{ github.workspace }}/../komorebi.p12
     steps:
       - uses: actions/checkout@v4
 
@@ -40,10 +40,13 @@ jobs:
       # 서명 키: 업데이트한 APK가 예전 앱 위에 덮어 설치되려면 매번 같은 키로 서명해야 해요.
       # 처음 한 번만 키를 만들고, 비밀번호로 잠근 파일만 저장소에 올려요. 비밀번호는 저장소에 없어요.
       - name: Prepare signing key
+        id: key
         run: |
+          KOMOREBI_KEYSTORE="$KEYSTORE_PATH"
           if [ -z "$KOMOREBI_KEY_PASSWORD" ]; then
-            echo "::error::APK_KEY_PASSWORD 비밀값이 없어요. 저장소 Settings > Secrets and variables > Actions 에서 추가해 주세요."
-            exit 1
+            echo "::warning::APK_KEY_PASSWORD 비밀값이 없어서 빌드 확인만 하고 올리지는 않아요."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [ ${#KOMOREBI_KEY_PASSWORD} -lt 12 ]; then
             echo "::error::APK_KEY_PASSWORD 는 12자 이상으로 정해 주세요."
@@ -69,11 +72,14 @@ jobs:
             git push origin HEAD:main
           fi
           keytool -list -keystore "$KOMOREBI_KEYSTORE" -storetype PKCS12 -storepass:env KOMOREBI_KEY_PASSWORD -alias komorebi | tail -n 2
+          echo "KOMOREBI_KEYSTORE=$KOMOREBI_KEYSTORE" >> "$GITHUB_ENV"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Build APK
         run: gradle -p android assembleRelease -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace
 
       - name: Publish release
+        if: steps.key.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,3 +89,9 @@ jobs:
             --title "こもれび カメラ 앱 1.0.${{ github.run_number }}" \
             --notes "휴대폰에서 komorebi-cam.apk 를 눌러 내려받고 설치하세요. 예전 버전이 있으면 그 위에 덮어 설치돼요." \
             --latest
+
+      - name: Signing key missing
+        if: steps.key.outputs.ready != 'true'
+        run: |
+          echo "::error::빌드는 됐지만 서명 비밀번호(APK_KEY_PASSWORD)가 없어서 APK를 올리지 않았어요."
+          exit 1
