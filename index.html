@@ -48,6 +48,10 @@
       <div id="tools" class="tools hidden">
         <button id="aspectBtn" class="chip" aria-label="화면비">3:4</button>
         <button id="lensBtn" class="chip hidden" aria-label="렌즈 바꾸기">렌즈</button>
+        <button id="rollBtn" class="chip hidden" aria-label="남은 필름">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 9h5v6h-5M6 6V4M10 6V4M6 20v-2M10 20v-2"/></svg>
+          <span id="rollState">24장 남음</span>
+        </button>
         <button id="flashBtn" class="chip hidden" aria-label="플래시">
           <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
           <span id="flashState">끔</span>
@@ -152,6 +156,15 @@
           <span>찍을 때마다 휴대폰에 자동 저장</span>
           <label class="switch"><input type="checkbox" id="autoSaveOn"><span></span></label>
         </div>
+        <div class="row col">
+          <span>필름 한 롤</span>
+          <div class="seg" id="rollSeg">
+            <button data-v="0">끄기</button>
+            <button data-v="24">24장</button>
+            <button data-v="36">36장</button>
+          </div>
+        </div>
+        <small class="hint">켜면 화면 위에 남은 장수가 보이고, 다 찍으면 새 필름을 넣어야 다시 찍을 수 있어요. 앨범에서 불러온 사진은 세지 않아요.</small>
         <div class="row">
           <span>격자선</span>
           <label class="switch"><input type="checkbox" id="gridOn"><span></span></label>
@@ -194,6 +207,14 @@
 
       <section>
         <h3>필름 질감</h3>
+        <div class="row col">
+          <span>색감 강도 (지금 필름: <b id="strengthLook">나츠</b>)</span>
+          <div class="seg" id="strength">
+            <button data-v="0.5">약하게</button>
+            <button data-v="1">보통</button>
+            <button data-v="1.4">진하게</button>
+          </div>
+        </div>
         <div class="row">
           <span>찍기 전 화면에 질감 미리 보기</span>
           <label class="switch"><input type="checkbox" id="fxPreviewOn"><span></span></label>
@@ -248,6 +269,7 @@
         <button id="nextBtn" class="nav next hidden" aria-label="다음 사진">›</button>
       </div>
       <div class="result-actions">
+        <button id="redevBtn" class="btn ghost hidden">다시 현상</button>
         <button id="reroll" class="btn ghost">빛샘 다시 뽑기</button>
         <button id="shareBtn" class="btn ghost hidden">공유</button>
         <a id="saveBtn" class="btn">저장</a>
@@ -257,6 +279,53 @@
         <button id="deleteBtn" class="link-btn danger">앱에서 지우기</button>
       </div>
       <p class="foot" id="saveHint">저장하면 Download 폴더에 들어가요. 자동 저장이 켜져 있으면 찍을 때 이미 저장돼 있어요. 공유를 누르면 갤러리 앱에 바로 넣을 수도 있어요. 사진에 찍은 날짜가 들어 있어서 갤러리에서도 그날 사진으로 정리돼요.</p>
+    </div>
+  </div>
+
+  <div id="redev" class="sheet hidden" role="dialog" aria-label="다시 현상">
+    <div class="sheet-body result-body">
+      <div class="sheet-head">
+        <h2>다시 현상</h2>
+        <button class="icon-btn" data-close="redev" aria-label="닫기">✕</button>
+      </div>
+      <div class="result-img-wrap">
+        <img id="rdImg" alt="다시 현상한 사진 미리보기">
+      </div>
+      <section>
+        <h3>필름</h3>
+        <div class="seg" id="rdFilms"></div>
+        <div class="seg" id="rdStrength">
+          <button data-v="0.5">약하게</button>
+          <button data-v="1">보통</button>
+          <button data-v="1.4">진하게</button>
+        </div>
+      </section>
+      <section>
+        <h3>날짜 스탬프</h3>
+        <div class="seg" id="rdStampOn">
+          <button data-v="on">넣기</button>
+          <button data-v="off">빼기</button>
+        </div>
+        <div class="seg" id="rdStampColor">
+          <button data-v="orange"><i style="background:#ff8a2a"></i>주황</button>
+          <button data-v="red"><i style="background:#ff4630"></i>빨강</button>
+          <button data-v="yellow"><i style="background:#ffd23c"></i>노랑</button>
+          <button data-v="white"><i style="background:#f4f1ea"></i>흰색</button>
+        </div>
+      </section>
+      <section>
+        <h3>프레임</h3>
+        <div class="seg" id="rdFrame">
+          <button data-v="none">없음</button>
+          <button data-v="polaroid">폴라로이드</button>
+          <button data-v="border">흰 테두리</button>
+        </div>
+      </section>
+      <div class="result-actions">
+        <button id="rdLeak" class="btn ghost">빛샘 새로 뽑기</button>
+        <button id="rdSave" class="btn">새 사진으로 저장</button>
+      </div>
+      <p class="foot">원래 사진은 그대로 두고, 바꾼 사진을 하나 더 만들어요.</p>
     </div>
   </div>
 

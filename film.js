@@ -140,7 +140,9 @@
   }
 
   // ---------- 2. 색감 + 비네팅 + 고운 노이즈 ----------
-  function applyLook(canvas, look, grainLevel, rand) {
+  // strength: 1이 기본, 작으면 원래 색에 가깝게, 크면 더 진하게
+  function applyLook(canvas, look, grainLevel, rand, strength) {
+    const k = typeof strength === 'number' ? strength : 1;
     const ctx = canvas.getContext('2d');
     const w = canvas.width, h = canvas.height;
     const img = ctx.getImageData(0, 0, w, h);
@@ -167,6 +169,8 @@
       for (let x = 0; x < w; x++, i += 4) {
         let r = px[i], g = px[i + 1], b = px[i + 2];
         const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        // 강도 조절의 기준 색 (흑백 필름은 흑백을 유지한 채 곡선만 약하게, 진하게)
+        const r0 = mono ? l : r, g0 = mono ? l : g, b0 = mono ? l : b;
         if (mono) {
           r = g = b = l;
         } else if (sat !== 1) {
@@ -182,6 +186,11 @@
         const d = ((x - cx) * (x - cx) + dy2) / maxD2;
         const v = 1 - vig * d * d * 1.6;
         r *= v; g *= v; b *= v;
+        if (k !== 1) {
+          r = r0 + (r - r0) * k;
+          g = g0 + (g - g0) * k;
+          b = b0 + (b - b0) * k;
+        }
 
         if (fineAmp > 0) {
           // 중간 밝기에서 가장 잘 보이게
@@ -500,7 +509,7 @@
     const rand = mulberry32(opts.seed || 1);
     const aspect = opts.aspect || (opts.frame === 'polaroid' ? 1 : 3 / 4);
     const photo = cropTo(source, srcW, srcH, aspect, opts.maxSide || 2048, opts.mirror, opts.bright);
-    applyLook(photo, look, opts.grain, rand);
+    applyLook(photo, look, opts.grain, rand, opts.strength);
     applyGrain(photo, look, opts.grain, rand);
     // 빛샘과 먼지는 따로 뽑아서, 찍기 전 화면에 같은 모양을 미리 보여 줄 수 있어요
     if (opts.leak) applyLeak(photo, leakRand(opts.seed), !!look.mono);
@@ -509,5 +518,19 @@
     return applyFrame(photo, opts.frame, rand);
   }
 
-  global.FILM = { LOOKS, render, drawStamp, stampText, drawPreviewFx };
+  // 화면 미리보기용 CSS 필터를 강도에 맞게 바꿔요
+  function lookCss(look, k) {
+    if (typeof k !== 'number' || k === 1) return look.css;
+    return look.css.replace(/([a-z-]+)\(([-\d.]+)(deg)?\)/g, (m, fn, num, unit) => {
+      const v = parseFloat(num);
+      let out;
+      if (fn === 'grayscale') out = v; // 흑백은 그대로
+      else if (fn === 'sepia' || fn === 'hue-rotate') out = v * k;
+      else out = 1 + (v - 1) * k; // saturate, contrast, brightness
+      if (fn !== 'hue-rotate') out = Math.max(0, out);
+      return `${fn}(${out.toFixed(3)}${unit || ''})`;
+    });
+  }
+
+  global.FILM = { LOOKS, render, drawStamp, stampText, drawPreviewFx, lookCss };
 })(window);

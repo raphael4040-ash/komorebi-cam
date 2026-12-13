@@ -405,3 +405,10 @@ a.link-btn { text-decoration: none; }
   pointer-events: none;
 }
 .shutter { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+/* 다시 현상 */
+#redev .seg + .seg { margin-top: 8px; }
+#redev .result-img-wrap img { max-height: 42vh; }
+#redev section { padding-bottom: 4px; }
+.result-actions { flex-wrap: wrap; }
+.result-actions .btn { min-width: 40%; }

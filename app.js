@@ -39,7 +39,9 @@
     grid: false,
     level: false,
     mirrorFront: true,
-    lensId: ''
+    lensId: '',
+    strengths: {},  // 필름마다 색감 강도 (1이 보통)
+    roll: 0         // 필름 한 롤 모드: 0(끔), 24, 36
   };
   let S;
   try {
@@ -65,6 +67,10 @@
     }
     return photoDate || new Date();
   }
+  const strengthOf = (id) => {
+    const v = S.strengths && S.strengths[id];
+    return typeof v === 'number' ? v : 1;
+  };
   const stampOpts = (photoDate) => ({ on: S.stampOn, color: S.stampColor, format: S.stampFormat, date: stampDate(photoDate) });
 
   // ---------- 인앱 브라우저 안내 ----------
@@ -520,6 +526,7 @@
     $('flashState').textContent = S.flash ? '켬' : '끔';
     $('timerBtn').classList.toggle('on', S.timer > 0);
     $('timerState').textContent = S.timer ? S.timer + '초' : '끔';
+    syncRoll();
     $('lensBtn').classList.toggle('hidden', !live || isFront || lenses.length < 2);
     if (lenses.length > 1) $('lensBtn').textContent = lensLabel();
     $('grid').classList.toggle('hidden', !live || !S.grid);
@@ -633,7 +640,7 @@
 
   function applyPreview() {
     const b = swBright();
-    video.style.filter = currentLook().css + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
+    video.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look)) + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
     const r = ASPECTS[S.aspect] || 0.75;
     finder.style.aspectRatio = String(r);
     finder.style.width = `min(100%, calc((100dvh - 290px) * ${r.toFixed(4)}))`;
@@ -696,6 +703,25 @@
     if (confirm('하프 프레임 첫 칸을 지우고 다시 찍을까요?')) { halfFirst = null; syncUI(); }
   });
   bindSeg('grain', 'grain', Number);
+  $('strength').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    S.strengths = Object.assign({}, S.strengths, { [S.look]: Number(b.dataset.v) });
+    save();
+    syncUI();
+  });
+  $('rollSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const v = Number(b.dataset.v);
+    if (v === S.roll) return;
+    if (S.roll && roll.used > 0 && !confirm('필름 롤을 바꾸면 지금까지 센 장수가 처음부터 다시 시작돼요. 바꿀까요?')) return;
+    S.roll = v;
+    roll = { size: v, used: 0 };
+    saveRoll();
+    save();
+    syncUI();
+  });
 
   const bindSwitch = (id, key) => $(id).addEventListener('change', (e) => { S[key] = e.target.checked; save(); syncUI(); });
   bindSwitch('stampOn', 'stampOn');
@@ -735,6 +761,10 @@
     setSeg('stampDateMode', S.stampDateMode);
     setSeg('frame', S.frame);
     setSeg('grain', S.grain);
+    setSeg('strength', strengthOf(S.look));
+    $('strengthLook').textContent = currentLook().name;
+    setSeg('rollSeg', S.roll);
+    syncRoll();
     ['stampColor', 'stampFormat', 'stampDateMode'].forEach(id => $(id).classList.toggle('disabled', !S.stampOn));
     const di = $('stampDate');
     di.classList.toggle('hidden', !(S.stampOn && S.stampDateMode === 'custom'));
@@ -753,6 +783,7 @@
   function hideSheet(id) {
     $(id).classList.add('hidden');
     if (id === 'album') clearGrid();
+    if (id === 'redev') rd = null;
   }
   function openSheet(id) {
     if (!$(id).classList.contains('hidden')) return;
@@ -868,25 +899,31 @@
     return withPhotoDate(await toBlob(c, 0.92), when);
   }
 
-  async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null, aspect = 0.75, seed = 0, withOriginal = false } = {}) {
+  async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null, aspect = 0.75, seed = 0, withOriginal = false, countRoll = false } = {}) {
     busy = true;
     shutter.disabled = true;
     const when = photoDate || new Date();
     try {
       const source = snapshotSource(src, w, h, z);
       const opts = {
-        look: S.look, grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, aspect,
+        look: S.look, strength: strengthOf(S.look), grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, aspect,
         mirror, bright, stamp: stampOpts(photoDate), maxSide: 2048
       };
       seed = seed || newSeed();
       const dev = await develop(source, opts, seed, when);
       const name = fileName(when);
       const record = { name, created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb };
+      // 나중에 색감, 스탬프, 프레임을 바꿔 다시 현상할 수 있게 효과 넣기 전 사진도 앨범에 둬요
+      try {
+        record.src = await toBlob(source, 0.9);
+        record.dev = { opts, seed };
+      } catch (e) { /* 없어도 사진은 남아요 */ }
       if (withOriginal) {
         record.original = await originalBlob(source, mirror, when);
         record.originalName = name.replace(/\.jpg$/, '_original.jpg');
       }
       const rec = await Album.add(record);
+      if (countRoll) useFrame();
       sources.set(rec.id, { source, opts, seed });
       if (sources.size > KEEP_SOURCE) sources.delete(sources.keys().next().value);
       Album.askPersist();
@@ -909,12 +946,12 @@
     const keepMirror = shot.mirrorShown && S.mirrorFront;
     if (!shot.rot) {
       return takeFrom(shot.frame, shot.frame.width, shot.frame.height, {
-        mirror: keepMirror, bright: shot.bright, aspect: r, seed, withOriginal: S.saveOriginal
+        mirror: keepMirror, bright: shot.bright, aspect: r, seed, withOriginal: S.saveOriginal, countRoll: true
       });
     }
     const up = orient(shot.frame, shot.mirrorShown, shot.rot, shot.mirrorShown && !S.mirrorFront);
     const aspect = (shot.rot === 90 || shot.rot === 270) ? 1 / r : r;
-    return takeFrom(up, up.width, up.height, { mirror: false, bright: shot.bright, aspect, seed, withOriginal: S.saveOriginal });
+    return takeFrom(up, up.width, up.height, { mirror: false, bright: shot.bright, aspect, seed, withOriginal: S.saveOriginal, countRoll: true });
   }
 
   // 가운데를 잘라 한 칸 만들기
@@ -986,7 +1023,7 @@
       const both = composeHalf(halfFirst.panel, panel);
       halfFirst = null;
       rec = await takeFrom(both, both.width, both.height, {
-        mirror: false, bright: shot.bright, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal
+        mirror: false, bright: shot.bright, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal, countRoll: true
       });
     } else {
       rec = await developShot(shot, seed);
@@ -998,6 +1035,42 @@
       openViewer([rec], 0);
     }
   }
+
+  // ---------- 필름 한 롤 ----------
+  // 카메라로 찍은 사진만 세요 (불러온 사진은 세지 않아요)
+  let roll = { size: 0, used: 0 };
+  try { roll = Object.assign(roll, JSON.parse(localStorage.getItem('komorebi.roll') || '{}')); } catch (e) { /* 처음 */ }
+  function saveRoll() { localStorage.setItem('komorebi.roll', JSON.stringify(roll)); }
+  if (roll.size !== S.roll) { roll = { size: S.roll, used: 0 }; saveRoll(); }
+  function rollLeft() { return S.roll ? Math.max(0, S.roll - roll.used) : Infinity; }
+  function useFrame() {
+    if (!S.roll) return;
+    roll.used = Math.min(S.roll, roll.used + 1);
+    saveRoll();
+    syncRoll();
+    if (rollLeft() === 0) toast(`한 롤(${S.roll}장)을 다 찍었어요. 셔터를 누르면 새 필름을 넣어요`, 4000);
+  }
+  function newRoll() {
+    roll = { size: S.roll, used: 0 };
+    saveRoll();
+    if (S.sound) Sound.shutter();
+    syncRoll();
+  }
+  function askNewRoll(finished) {
+    const msg = finished
+      ? `필름 ${S.roll}장을 다 찍었어요. 새 필름을 넣을까요?`
+      : `새 필름을 넣을까요? 지금 필름은 ${rollLeft()}장 남았어요.`;
+    if (confirm(msg)) { newRoll(); toast(`새 필름 ${S.roll}장을 넣었어요`); }
+  }
+  function syncRoll() {
+    const b = $('rollBtn');
+    b.classList.toggle('hidden', !S.roll || !stream);
+    if (!S.roll) return;
+    const left = rollLeft();
+    $('rollState').textContent = left > 0 ? `${left}장 남음` : '다 찍음';
+    b.classList.toggle('on', left <= 3);
+  }
+  $('rollBtn').addEventListener('click', () => askNewRoll(rollLeft() === 0));
 
   // 셀프 타이머
   let countdown = null;
@@ -1036,7 +1109,7 @@
   let holdTimer = 0;
   let burst = null;
   let skipClick = false;
-  function canBurst() { return !!stream && !!video.videoWidth && !busy && !countdown && S.aspect !== 'half' && !burstBusy; }
+  function canBurst() { return !!stream && !!video.videoWidth && !busy && !countdown && S.aspect !== 'half' && !burstBusy && rollLeft() > 0; }
   let burstBusy = false;
   shutter.addEventListener('pointerdown', () => {
     clearTimeout(holdTimer);
@@ -1057,7 +1130,7 @@
     shutter.classList.add('counting');
     const grab = () => {
       if (!burst) return;
-      if (burst.shots.length >= BURST_MAX) { stopBurst(); return; }
+      if (burst.shots.length >= Math.min(BURST_MAX, rollLeft())) { stopBurst(); return; }
       if (S.sound) Sound.shutter();
       const f = $('flash');
       f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
@@ -1111,6 +1184,7 @@
     if (skipClick) { skipClick = false; return; }
     if (burstBusy) return;
     if (countdown) { cancelCountdown(); return; }
+    if (stream && video.videoWidth && rollLeft() <= 0 && !halfFirst) { askNewRoll(true); return; }
     if (!stream || !video.videoWidth) {
       $('captureInput').click();
       return;
@@ -1209,7 +1283,9 @@
     const a = $('saveBtn');
     a.href = viewUrl;
     a.download = rec.name;
-    $('reroll').classList.toggle('hidden', !sources.has(rec.id));
+    const canRedev = sources.has(rec.id) || !!(rec.src && rec.dev);
+    $('reroll').classList.toggle('hidden', !canRedev);
+    $('redevBtn').classList.toggle('hidden', !canRedev);
     const ob = $('saveOrigBtn');
     if (viewOrigUrl) { URL.revokeObjectURL(viewOrigUrl); viewOrigUrl = null; }
     if (rec.original) {
@@ -1238,9 +1314,31 @@
     if (Math.abs(dx) > 50) showAt(viewIdx + (dx < 0 ? 1 : -1));
   });
 
+  // 앨범에 둔 효과 전 사진을 다시 불러와요
+  async function loadSource(rec) {
+    if (!rec) return null;
+    if (sources.has(rec.id)) return sources.get(rec.id);
+    if (!rec.src || !rec.dev) return null;
+    const url = URL.createObjectURL(rec.src);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      const entry = { source: c, opts: Object.assign({}, rec.dev.opts), seed: rec.dev.seed };
+      sources.set(rec.id, entry);
+      if (sources.size > KEEP_SOURCE) sources.delete(sources.keys().next().value);
+      return entry;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   $('reroll').addEventListener('click', async () => {
     const rec = viewList[viewIdx];
-    const src = rec && sources.get(rec.id);
+    const src = await loadSource(rec).catch(() => null);
     if (!src) return;
     const btn = $('reroll');
     btn.disabled = true;
@@ -1249,6 +1347,7 @@
       const dev = await develop(src.source, src.opts, src.seed, new Date(rec.date || rec.created));
       rec.blob = dev.blob;
       rec.thumb = dev.thumb;
+      if (rec.dev) rec.dev = { opts: src.opts, seed: src.seed };
       await Album.put(rec);
       showAt(viewIdx);
       const latest = await Album.latest();
@@ -1256,6 +1355,105 @@
       if (!$('album').classList.contains('hidden')) renderAlbum();
     } catch (e) {
       alert('다시 뽑지 못했어요.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---------- 찍은 뒤 다시 현상 ----------
+  // 원래 사진은 그대로 두고, 바꾼 설정으로 새 사진을 하나 더 만들어요
+  let rd = null; // { rec, entry, opts, seed }
+  const rdFilms = $('rdFilms');
+  FILM.LOOKS.forEach((l) => {
+    const b = document.createElement('button');
+    b.dataset.v = l.id;
+    b.textContent = `${l.name} ${l.jp}`;
+    rdFilms.appendChild(b);
+  });
+  function syncRedev() {
+    if (!rd) return;
+    const o = rd.opts;
+    setSeg('rdFilms', o.look);
+    setSeg('rdStrength', typeof o.strength === 'number' ? o.strength : 1);
+    setSeg('rdStampOn', o.stamp && o.stamp.on ? 'on' : 'off');
+    setSeg('rdStampColor', o.stamp ? o.stamp.color : 'orange');
+    $('rdStampColor').classList.toggle('disabled', !(o.stamp && o.stamp.on));
+    setSeg('rdFrame', o.frame || 'none');
+  }
+  let rdTimer = 0;
+  let rdUrl = null;
+  let rdToken = 0;
+  function renderRedevPreview() {
+    clearTimeout(rdTimer);
+    rdTimer = setTimeout(async () => {
+      if (!rd) return;
+      const token = ++rdToken;
+      const src = rd.entry.source;
+      const out = FILM.render(src, src.width, src.height, Object.assign({}, rd.opts, { seed: rd.seed, maxSide: 1000 }));
+      const blob = await toBlob(out, 0.85);
+      if (!rd || token !== rdToken) return;
+      if (rdUrl) URL.revokeObjectURL(rdUrl);
+      rdUrl = URL.createObjectURL(blob);
+      $('rdImg').src = rdUrl;
+    }, 60);
+  }
+  $('redevBtn').addEventListener('click', async () => {
+    const rec = viewList[viewIdx];
+    let entry = null;
+    try { entry = await loadSource(rec); } catch (e) { entry = null; }
+    if (!entry) { alert('이 사진은 다시 현상할 수 없어요. 이번 업데이트 뒤에 찍은 사진부터 돼요.'); return; }
+    const opts = Object.assign({}, entry.opts);
+    opts.stamp = Object.assign({ on: false, color: 'orange', format: S.stampFormat, date: new Date(rec.date || rec.created) }, entry.opts.stamp || {});
+    rd = { rec, entry, opts, seed: entry.seed };
+    syncRedev();
+    $('rdImg').removeAttribute('src');
+    openSheet('redev');
+    renderRedevPreview();
+  });
+  function rdSeg(id, apply) {
+    $(id).addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || !rd) return;
+      apply(b.dataset.v);
+      syncRedev();
+      renderRedevPreview();
+    });
+  }
+  rdSeg('rdFilms', (v) => { rd.opts.look = v; });
+  rdSeg('rdStrength', (v) => { rd.opts.strength = Number(v); });
+  rdSeg('rdStampOn', (v) => { rd.opts.stamp = Object.assign({}, rd.opts.stamp, { on: v === 'on' }); });
+  rdSeg('rdStampColor', (v) => { rd.opts.stamp = Object.assign({}, rd.opts.stamp, { color: v }); });
+  rdSeg('rdFrame', (v) => { rd.opts.frame = v; });
+  $('rdLeak').addEventListener('click', () => {
+    if (!rd) return;
+    rd.seed = newSeed();
+    renderRedevPreview();
+  });
+  $('rdSave').addEventListener('click', async () => {
+    if (!rd) return;
+    const { rec, entry, opts, seed } = rd;
+    const btn = $('rdSave');
+    btn.disabled = true;
+    try {
+      const when = new Date(rec.date || rec.created);
+      const dev = await develop(entry.source, opts, seed, when);
+      const record = {
+        name: rec.name.replace(/(_re\d*)?\.jpg$/, '') + '_re.jpg',
+        created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb,
+        src: rec.src || await toBlob(entry.source, 0.9), dev: { opts, seed }
+      };
+      const added = await Album.add(record);
+      sources.set(added.id, { source: entry.source, opts, seed });
+      if (S.autoSave) downloadRec(added);
+      setThumb(await Album.latest());
+      if (!$('album').classList.contains('hidden')) renderAlbum();
+      rd = null;
+      closeSheet('redev');
+      viewList.unshift(added);
+      showAt(0);
+      toast('새 사진으로 저장했어요. 원래 사진도 앨범에 그대로 있어요');
+    } catch (e) {
+      alert('다시 현상하지 못했어요.');
     } finally {
       btn.disabled = false;
     }
