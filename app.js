@@ -32,11 +32,25 @@
     timer: 0,
     flash: false,
     sound: true,
-    autoSave: true
+    autoSave: true,
+    aspect: '3:4',
+    fxPreview: true,
+    saveOriginal: false
   };
   let S;
-  try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('komorebi.settings') || '{}')); }
-  catch (e) { S = Object.assign({}, DEFAULTS); }
+  try {
+    const stored = JSON.parse(localStorage.getItem('komorebi.settings') || '{}');
+    S = Object.assign({}, DEFAULTS, stored);
+    // 예전 버전은 폴라로이드면 정사각형이었어요
+    if (!('aspect' in stored) && stored.frame === 'polaroid') S.aspect = '1:1';
+  } catch (e) { S = Object.assign({}, DEFAULTS); }
+
+  // 화면비 (가로 / 세로)
+  const ASPECTS = { '3:4': 3 / 4, '1:1': 1, '3:2': 3 / 2, 'half': 0.72 };
+  const ASPECT_LABEL = { '3:4': '3:4', '1:1': '1:1', '3:2': '3:2', 'half': '하프' };
+  if (!ASPECTS[S.aspect]) S.aspect = '3:4';
+  const HALF_GAP = 0.03; // 하프 프레임 두 칸 사이 틈 (칸 너비 대비)
+  let halfFirst = null;   // 하프 프레임 첫 칸
   const save = () => { try { localStorage.setItem('komorebi.settings', JSON.stringify(S)); } catch (e) { /* 저장 못해도 계속 */ } };
 
   // 스탬프 날짜: 직접 고른 날짜 > 사진에 적힌 날짜 > 오늘
@@ -91,6 +105,7 @@
 
   function stopCamera() {
     cancelCountdown();
+    halfFirst = null; // 카메라가 바뀌면 하프 프레임 첫 칸은 버려요
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null;
     track = null;
@@ -216,6 +231,7 @@
     // 권한을 바꾸러 설정에 다녀온 경우에도 돌아오면 다시 켜 봐요
     if (document.hidden) stopCamera();
     else if (!stream) startCamera();
+    startGrain();
   });
 
   // ---------- 줌 ----------
@@ -338,19 +354,115 @@
   // ---------- 미리보기 (필름 색감 + 스탬프 위치) ----------
   function currentLook() { return FILM.LOOKS.find(l => l.id === S.look) || FILM.LOOKS[0]; }
 
+  // 다음 사진에 들어갈 빛샘과 먼지 모양 (찍기 전에 미리 정해 두고 화면에 보여 줘요)
+  const newSeed = () => ((Math.random() * 2 ** 31) | 0) || 1;
+  let nextSeed = newSeed();
+
+  function fxOpts(w, h) {
+    const o = { seed: nextSeed, look: S.look, leak: S.leak, dust: S.dust };
+    if (S.aspect === 'half') {
+      const gap = Math.round(w * HALF_GAP);
+      o.fullW = w * 2 + gap; o.fullH = h;
+      o.sliceX = halfFirst ? w + gap : 0; o.sliceW = w;
+    }
+    return o;
+  }
+
+  const fxLeak = $('fxLeak');
+  let fxKey = '';
+  let fxDust = null;
   function drawOverlay() {
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(finder.clientWidth * dpr), h = Math.round(finder.clientHeight * dpr);
     if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
     const ctx = overlay.getContext('2d');
     ctx.clearRect(0, 0, w, h);
+    // 빛샘은 부드러워서 화면 픽셀 절반 크기로 그려도 충분해요
+    const lw = Math.max(1, Math.round(finder.clientWidth / 2)), lh = Math.max(1, Math.round(finder.clientHeight / 2));
+    const on = S.fxPreview && w > 0 && h > 0;
+    // 밝기 막대를 움직일 때마다 다시 그리지 않도록, 바뀐 게 있을 때만 새로 그려요
+    const key = on ? [nextSeed, S.look, S.leak, S.dust, S.aspect, !!halfFirst, w, h].join('|') : 'off';
+    if (key !== fxKey) {
+      fxKey = key;
+      if (fxLeak.width !== lw || fxLeak.height !== lh) { fxLeak.width = lw; fxLeak.height = lh; }
+      const lctx = fxLeak.getContext('2d');
+      lctx.clearRect(0, 0, lw, lh);
+      fxDust = null;
+      if (on) {
+        try {
+          FILM.drawPreviewFx(lctx, null, lw, lh, fxOpts(lw, lh));
+          if (S.dust) {
+            fxDust = document.createElement('canvas');
+            fxDust.width = w; fxDust.height = h;
+            FILM.drawPreviewFx(null, fxDust.getContext('2d'), w, h, fxOpts(w, h));
+          }
+        } catch (e) { /* 미리보기는 못 그려도 촬영에는 지장 없음 */ }
+      }
+    }
+    if (fxDust) ctx.drawImage(fxDust, 0, 0);
     if (S.stampOn) FILM.drawStamp(ctx, w, h, stampOpts(), null);
+  }
+
+  // 움직이는 그레인 (찍을 때 들어가는 입자를 흉내 내요)
+  const fxGrain = $('fxGrain');
+  let grainTiles = null;
+  let grainTimer = 0;
+  function makeGrainTiles() {
+    const tiles = [];
+    for (let k = 0; k < 3; k++) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const g = c.getContext('2d');
+      const img = g.createImageData(128, 128);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        // 대략 가우스 분포
+        const n = (Math.random() + Math.random() + Math.random() - 1.5) * 1.4;
+        const v = 128 + n * 70;
+        d[i] = d[i + 1] = d[i + 2] = v;
+        d[i + 3] = 255;
+      }
+      g.putImageData(img, 0, 0);
+      tiles.push(c);
+    }
+    return tiles;
+  }
+  function grainActive() { return S.fxPreview && S.grain > 0 && !!stream && !document.hidden; }
+  function grainFrame() {
+    grainTimer = 0;
+    const ctx = fxGrain.getContext('2d');
+    if (!grainActive()) { ctx.clearRect(0, 0, fxGrain.width, fxGrain.height); fxGrain.style.opacity = 0; return; }
+    if (!grainTiles) grainTiles = makeGrainTiles();
+    const w = Math.max(1, Math.round(finder.clientWidth)), h = Math.max(1, Math.round(finder.clientHeight));
+    if (fxGrain.width !== w || fxGrain.height !== h) { fxGrain.width = w; fxGrain.height = h; }
+    const tile = grainTiles[(Math.random() * grainTiles.length) | 0];
+    const pat = ctx.createPattern(tile, 'repeat');
+    const ox = (Math.random() * 128) | 0, oy = (Math.random() * 128) | 0;
+    ctx.save();
+    ctx.translate(-ox, -oy);
+    ctx.fillStyle = pat;
+    ctx.fillRect(0, 0, w + 128, h + 128);
+    ctx.restore();
+    fxGrain.style.opacity = ([0, 0.22, 0.32, 0.45][S.grain] || 0) * (currentLook().grain || 1);
+    grainTimer = setTimeout(() => requestAnimationFrame(grainFrame), 90);
+  }
+  function startGrain() { if (!grainTimer && grainActive()) grainFrame(); else if (!grainActive()) grainFrame(); }
+
+  function updateHalfBadge() {
+    const hb = $('halfBadge');
+    hb.classList.toggle('hidden', S.aspect !== 'half' || !stream);
+    hb.textContent = halfFirst ? '하프 2/2 · 누르면 처음부터' : '하프 1/2';
+    hb.classList.toggle('on', !!halfFirst);
   }
 
   function applyPreview() {
     const b = swBright();
     video.style.filter = currentLook().css + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
-    finder.classList.toggle('square', S.frame === 'polaroid');
+    const r = ASPECTS[S.aspect] || 0.75;
+    finder.style.aspectRatio = String(r);
+    finder.style.width = `min(100%, calc((100dvh - 290px) * ${r.toFixed(4)}))`;
+    startGrain();
+    updateHalfBadge();
     applyVideoTransform();
     // 칸 크기가 바뀐 다음 다시 그리기
     requestAnimationFrame(() => requestAnimationFrame(drawOverlay));
@@ -383,6 +495,30 @@
   bindSeg('stampFormat', 'stampFormat');
   bindSeg('stampDateMode', 'stampDateMode');
   bindSeg('frame', 'frame');
+  // 폴라로이드를 고르면 정사각형으로 맞춰 줘요 (나중에 바꿀 수 있어요)
+  $('frame').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b && b.dataset.v === 'polaroid' && S.aspect !== '1:1') setAspect('1:1');
+  });
+  $('aspect').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) setAspect(b.dataset.v);
+  });
+  $('aspectBtn').addEventListener('click', () => {
+    const order = ['3:4', '1:1', '3:2', 'half'];
+    setAspect(order[(order.indexOf(S.aspect) + 1) % order.length]);
+  });
+  function setAspect(v) {
+    if (!ASPECTS[v]) return;
+    if (v !== S.aspect) halfFirst = null;
+    S.aspect = v;
+    save();
+    syncUI();
+  }
+  $('halfBadge').addEventListener('click', () => {
+    if (!halfFirst) return;
+    if (confirm('하프 프레임 첫 칸을 지우고 다시 찍을까요?')) { halfFirst = null; syncUI(); }
+  });
   bindSeg('grain', 'grain', Number);
 
   const bindSwitch = (id, key) => $(id).addEventListener('change', (e) => { S[key] = e.target.checked; save(); syncUI(); });
@@ -391,6 +527,8 @@
   bindSwitch('dustOn', 'dust');
   bindSwitch('soundOn', 'sound');
   bindSwitch('autoSaveOn', 'autoSave');
+  bindSwitch('fxPreviewOn', 'fxPreview');
+  bindSwitch('saveOriginalOn', 'saveOriginal');
 
   $('stampDate').addEventListener('change', (e) => { S.stampDate = e.target.value; save(); syncUI(); });
   $('quickStamp').addEventListener('click', () => { S.stampOn = !S.stampOn; save(); syncUI(); });
@@ -406,6 +544,10 @@
     $('dustOn').checked = S.dust;
     $('soundOn').checked = S.sound;
     $('autoSaveOn').checked = S.autoSave;
+    $('fxPreviewOn').checked = S.fxPreview;
+    $('saveOriginalOn').checked = S.saveOriginal;
+    setSeg('aspect', S.aspect);
+    $('aspectBtn').textContent = ASPECT_LABEL[S.aspect];
     setSeg('stampColor', S.stampColor);
     setSeg('stampFormat', S.stampFormat);
     setSeg('stampDateMode', S.stampDateMode);
@@ -512,11 +654,15 @@
 
   // 휴대폰에 바로 내려받기 (Download 폴더 → 갤러리에도 보여요)
   function downloadRec(rec) {
+    downloadBlob(rec.blob, rec.name);
+    if (rec.original) setTimeout(() => downloadBlob(rec.original, rec.originalName), 400);
+  }
+  function downloadBlob(blob, name) {
     try {
-      const u = URL.createObjectURL(rec.blob);
+      const u = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = u;
-      a.download = rec.name;
+      a.download = name;
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
@@ -527,19 +673,38 @@
 
   let busy = false;
   // photoDate: 사진이 찍힌 때 (카메라는 지금, 불러온 사진은 그 사진의 날짜)
-  async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null } = {}) {
+  // 효과를 입히기 전 원본 (앞 카메라는 화면에 보이던 대로 좌우를 뒤집어요)
+  async function originalBlob(source, mirror, when) {
+    let c = source;
+    if (mirror) {
+      c = document.createElement('canvas');
+      c.width = source.width; c.height = source.height;
+      const x = c.getContext('2d');
+      x.translate(c.width, 0); x.scale(-1, 1);
+      x.drawImage(source, 0, 0);
+    }
+    return withPhotoDate(await toBlob(c, 0.92), when);
+  }
+
+  async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null, aspect = 0.75, seed = 0, withOriginal = false } = {}) {
     busy = true;
     shutter.disabled = true;
     const when = photoDate || new Date();
     try {
       const source = snapshotSource(src, w, h, z);
       const opts = {
-        look: S.look, grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame,
+        look: S.look, grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, aspect,
         mirror, bright, stamp: stampOpts(photoDate), maxSide: 2048
       };
-      const seed = (Math.random() * 2 ** 31) | 0;
+      seed = seed || newSeed();
       const dev = await develop(source, opts, seed, when);
-      const rec = await Album.add({ name: fileName(when), created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb });
+      const name = fileName(when);
+      const record = { name, created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb };
+      if (withOriginal) {
+        record.original = await originalBlob(source, mirror, when);
+        record.originalName = name.replace(/\.jpg$/, '_original.jpg');
+      }
+      const rec = await Album.add(record);
       sources.set(rec.id, { source, opts, seed });
       if (sources.size > KEEP_SOURCE) sources.delete(sources.keys().next().value);
       Album.askPersist();
@@ -554,6 +719,34 @@
       busy = false;
       shutter.disabled = false;
     }
+  }
+
+  // 가운데를 잘라 한 칸 만들기
+  function cropPanel(src, aspect, mirror) {
+    let cw = src.width, ch = cw / aspect;
+    if (ch > src.height) { ch = src.height; cw = ch * aspect; }
+    const c = document.createElement('canvas');
+    c.width = Math.round(cw); c.height = Math.round(ch);
+    const x = c.getContext('2d');
+    if (mirror) { x.translate(c.width, 0); x.scale(-1, 1); }
+    x.drawImage(src, (src.width - cw) / 2, (src.height - ch) / 2, cw, ch, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  // 하프 프레임 두 칸을 나란히 붙이기
+  function composeHalf(a, b) {
+    const H = Math.min(a.height, b.height);
+    const pw = Math.round(H * ASPECTS.half);
+    const gap = Math.round(pw * HALF_GAP);
+    const c = document.createElement('canvas');
+    c.width = pw * 2 + gap; c.height = H;
+    const x = c.getContext('2d');
+    x.fillStyle = '#0d0b09';
+    x.fillRect(0, 0, c.width, c.height);
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(a, 0, 0, pw, H);
+    x.drawImage(b, pw + gap, 0, pw, H);
+    return c;
   }
 
   function screenFlash(on) { $('screenFlash').classList.toggle('on', on); }
@@ -583,9 +776,29 @@
       busy = false;
     }
     if (!frame) { alert('사진을 찍지 못했어요. 다시 눌러 주세요.'); return; }
-    const rec = await takeFrom(frame, frame.width, frame.height, {
-      mirror: !!video.dataset.mirror, bright: swBright()
-    });
+    const mirror = !!video.dataset.mirror;
+    const seed = nextSeed;
+    let rec;
+    if (S.aspect === 'half') {
+      const panel = cropPanel(frame, ASPECTS.half, mirror);
+      if (!halfFirst) {
+        // 첫 칸은 들고 있다가 두 번째 칸을 찍으면 한 장으로 합쳐요
+        halfFirst = { panel };
+        syncUI();
+        return;
+      }
+      const both = composeHalf(halfFirst.panel, panel);
+      halfFirst = null;
+      rec = await takeFrom(both, both.width, both.height, {
+        mirror: false, bright: swBright(), aspect: both.width / both.height, seed, withOriginal: S.saveOriginal
+      });
+    } else {
+      rec = await takeFrom(frame, frame.width, frame.height, {
+        mirror, bright: swBright(), aspect: ASPECTS[S.aspect], seed, withOriginal: S.saveOriginal
+      });
+    }
+    nextSeed = newSeed();
+    syncUI();
     if (rec && !localStorage.getItem('komorebi.tipShown')) {
       localStorage.setItem('komorebi.tipShown', '1');
       openViewer([rec], 0);
@@ -649,7 +862,11 @@
       const img = new Image();
       img.src = url;
       await img.decode();
-      const rec = await takeFrom(img, img.naturalWidth, img.naturalHeight, { photoDate });
+      const rec = await takeFrom(img, img.naturalWidth, img.naturalHeight, {
+        photoDate,
+        aspect: S.aspect === 'half' ? 0.75 : ASPECTS[S.aspect],
+        withOriginal: S.saveOriginal && !fromAlbum // 앨범 사진은 원본이 이미 휴대폰에 있어요
+      });
       if (rec) openViewer([rec], 0);
     } catch (e) {
       alert('사진을 불러오지 못했어요.');
@@ -703,6 +920,7 @@
   let viewList = [];
   let viewIdx = -1;
   let viewUrl = null;
+  let viewOrigUrl = null;
 
   function openViewer(list, i) {
     viewList = list;
@@ -721,6 +939,14 @@
     a.href = viewUrl;
     a.download = rec.name;
     $('reroll').classList.toggle('hidden', !sources.has(rec.id));
+    const ob = $('saveOrigBtn');
+    if (viewOrigUrl) { URL.revokeObjectURL(viewOrigUrl); viewOrigUrl = null; }
+    if (rec.original) {
+      viewOrigUrl = URL.createObjectURL(rec.original);
+      ob.href = viewOrigUrl;
+      ob.download = rec.originalName || 'komorebi_original.jpg';
+    }
+    ob.classList.toggle('hidden', !rec.original);
     $('prevBtn').classList.toggle('hidden', viewList.length < 2 || i === 0);
     $('nextBtn').classList.toggle('hidden', viewList.length < 2 || i === viewList.length - 1);
     const d = new Date(rec.date || rec.created);

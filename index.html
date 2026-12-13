@@ -34,12 +34,15 @@
   <main>
     <div id="finder" class="finder">
       <video id="video" playsinline autoplay muted></video>
+      <canvas id="fxLeak" class="fx-leak"></canvas>
+      <canvas id="fxGrain" class="fx-grain"></canvas>
       <canvas id="overlay"></canvas>
       <div class="vignette"></div>
       <div id="flash" class="flash"></div>
 
       <!-- 촬영 도구: 플래시, 타이머, 밝기 -->
       <div id="tools" class="tools hidden">
+        <button id="aspectBtn" class="chip" aria-label="화면비">3:4</button>
         <button id="flashBtn" class="chip hidden" aria-label="플래시">
           <svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
           <span id="flashState">끔</span>
@@ -61,6 +64,7 @@
       </div>
       <button id="zoomBtn" class="chip zoom hidden" aria-label="확대">1×</button>
       <div id="countdown" class="countdown hidden"></div>
+      <button id="halfBadge" class="chip half-badge hidden" aria-label="하프 프레임">하프 1/2</button>
 
       <div id="camMsg" class="cam-msg hidden">
         <p id="camMsgText">카메라를 켜는 중이에요…</p>
@@ -143,7 +147,22 @@
           <span>찍을 때마다 휴대폰에 자동 저장</span>
           <label class="switch"><input type="checkbox" id="autoSaveOn"><span></span></label>
         </div>
+        <div class="row">
+          <span>효과 없는 원본도 함께 저장</span>
+          <label class="switch"><input type="checkbox" id="saveOriginalOn"><span></span></label>
+        </div>
         <small class="hint">자동 저장한 사진은 Download 폴더에 들어가고 갤러리에서도 보여요. 처음에 Chrome이 "여러 파일 다운로드"를 허용할지 물으면 허용을 눌러 주세요.</small>
+      </section>
+
+      <section>
+        <h3>화면비</h3>
+        <div class="seg" id="aspect">
+          <button data-v="3:4">세로 3:4</button>
+          <button data-v="1:1">1:1</button>
+          <button data-v="3:2">가로 3:2</button>
+          <button data-v="half">하프</button>
+        </div>
+        <small class="hint">하프는 두 번 찍으면 두 장이 한 장에 나란히 들어가요. 화면 위 "하프 1/2" 표시로 몇 번째인지 알 수 있어요.</small>
       </section>
 
       <section>
@@ -157,6 +176,10 @@
 
       <section>
         <h3>필름 질감</h3>
+        <div class="row">
+          <span>찍기 전 화면에 질감 미리 보기</span>
+          <label class="switch"><input type="checkbox" id="fxPreviewOn"><span></span></label>
+        </div>
         <div class="row">
           <span>빛샘</span>
           <label class="switch"><input type="checkbox" id="leakOn"><span></span></label>
@@ -176,7 +199,7 @@
         </div>
       </section>
 
-      <p class="foot">빛샘과 먼지는 찍을 때마다 다르게 들어가요.</p>
+      <p class="foot">빛샘과 먼지는 찍을 때마다 다르게 들어가요. 미리 보기를 켜 두면 다음 사진에 들어갈 빛샘과 먼지가 화면에 그대로 보여요.</p>
     </div>
   </div>
 
@@ -212,6 +235,7 @@
         <a id="saveBtn" class="btn">저장</a>
       </div>
       <div class="result-sub">
+        <a id="saveOrigBtn" class="link-btn hidden">원본 저장</a>
         <button id="deleteBtn" class="link-btn danger">앱에서 지우기</button>
       </div>
       <p class="foot" id="saveHint">저장하면 Download 폴더에 들어가요. 자동 저장이 켜져 있으면 찍을 때 이미 저장돼 있어요. 공유를 누르면 갤러리 앱에 바로 넣을 수도 있어요. 사진에 찍은 날짜가 들어 있어서 갤러리에서도 그날 사진으로 정리돼요.</p>

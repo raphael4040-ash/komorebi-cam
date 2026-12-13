@@ -450,8 +450,9 @@
   function applyFrame(photo, frame, rand) {
     if (frame === 'polaroid') {
       const P = photo.width;
-      const side = Math.round(P * 0.07), top = side, bottom = Math.round(P * 0.28);
-      const out = makeCanvas(P + side * 2, P + top + bottom);
+      const B = Math.min(photo.width, photo.height); // 여백은 짧은 변 기준
+      const side = Math.round(B * 0.07), top = side, bottom = Math.round(B * 0.28);
+      const out = makeCanvas(P + side * 2, photo.height + top + bottom);
       const ctx = out.getContext('2d');
       paperTexture(ctx, out.width, out.height, rand);
       ctx.drawImage(photo, side, top);
@@ -472,19 +473,41 @@
     return photo;
   }
 
+  const leakRand = (seed) => mulberry32(((seed || 1) ^ 0x2545F491) >>> 0);
+  const dustRand = (seed) => mulberry32(((seed || 1) ^ 0x6C8E9CF5) >>> 0);
+
+  // 찍기 전 화면용: 다음 사진에 들어갈 빛샘(screen으로 겹칠 것)과 먼지를 그려요.
+  // full: 사진 전체 크기, slice: 그중 화면에 보일 부분 (하프 프레임에서 한 칸)
+  function drawPreviewFx(leakCtx, dustCtx, w, h, o) {
+    const fw = o.fullW || w, fh = o.fullH || h;
+    const sx = o.sliceX || 0, sw = o.sliceW || fw;
+    const look = LOOKS.find(l => l.id === o.look) || LOOKS[0];
+    if (o.leak && leakCtx) {
+      const c = makeCanvas(fw, fh);
+      applyLeak(c, leakRand(o.seed), !!look.mono);
+      leakCtx.drawImage(c, sx, 0, sw, fh, 0, 0, w, h);
+    }
+    if (o.dust && dustCtx) {
+      const c = makeCanvas(fw, fh);
+      applyDust(c, dustRand(o.seed));
+      dustCtx.drawImage(c, sx, 0, sw, fh, 0, 0, w, h);
+    }
+  }
+
   // ---------- 전체 ----------
   function render(source, srcW, srcH, opts) {
     const look = LOOKS.find(l => l.id === opts.look) || LOOKS[0];
     const rand = mulberry32(opts.seed || 1);
-    const aspect = opts.frame === 'polaroid' ? 1 : 3 / 4;
+    const aspect = opts.aspect || (opts.frame === 'polaroid' ? 1 : 3 / 4);
     const photo = cropTo(source, srcW, srcH, aspect, opts.maxSide || 2048, opts.mirror, opts.bright);
     applyLook(photo, look, opts.grain, rand);
     applyGrain(photo, look, opts.grain, rand);
-    if (opts.leak) applyLeak(photo, rand, !!look.mono);
-    if (opts.dust) applyDust(photo, rand);
+    // 빛샘과 먼지는 따로 뽑아서, 찍기 전 화면에 같은 모양을 미리 보여 줄 수 있어요
+    if (opts.leak) applyLeak(photo, leakRand(opts.seed), !!look.mono);
+    if (opts.dust) applyDust(photo, dustRand(opts.seed));
     if (opts.stamp && opts.stamp.on) drawStamp(photo.getContext('2d'), photo.width, photo.height, opts.stamp, rand);
     return applyFrame(photo, opts.frame, rand);
   }
 
-  global.FILM = { LOOKS, render, drawStamp, stampText };
+  global.FILM = { LOOKS, render, drawStamp, stampText, drawPreviewFx };
 })(window);
