@@ -1,0 +1,360 @@
+package io.github.raphael4040ash.komorebi;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * こもれび カメラ 안드로이드 앱.
+ * 웹앱(GitHub Pages)을 그대로 열고, 웹에서 못 하는 것만 여기서 해요:
+ * 갤러리에 바로 저장, 볼륨 버튼 셔터, 공유, 카메라 권한, 화면 꺼짐 막기.
+ * 웹 쪽을 고치면 앱을 다시 설치하지 않아도 다음에 열 때 바뀐 대로 보여요.
+ */
+public class MainActivity extends Activity {
+
+    static final String APP_URL = "https://raphael4040-ash.github.io/komorebi-cam/";
+    static final String OFFLINE_URL = "file:///android_asset/offline.html";
+    static final String ALBUM_DIR = "Komorebi";
+
+    private static final int REQ_CAMERA = 1;
+    private static final int REQ_STORAGE = 2;
+    private static final int REQ_FILE = 3;
+
+    private WebView web;
+    private PermissionRequest pendingPermission;
+    private ValueCallback<Uri[]> fileCallback;
+    private volatile String currentUrl = "";
+    private volatile boolean volumeShutter = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#1C1A17"));
+        setContentView(web);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        s.setSupportZoom(false);
+        s.setUserAgentString(s.getUserAgentString() + " KomorebiApp/" + BuildConfigInfo.version(this));
+
+        web.addJavascriptInterface(new Bridge(), "KomorebiNative");
+        web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
+
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
+        }
+
+        if (savedInstanceState != null) web.restoreState(savedInstanceState);
+        else web.loadUrl(APP_URL);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        web.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
+
+    static boolean isAppUrl(String url) {
+        return url != null && url.startsWith(APP_URL);
+    }
+
+    // ---------- 뒤로 가기: 웹에서 열린 창부터 닫아요 ----------
+    @Override
+    public void onBackPressed() {
+        if (web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    // ---------- 볼륨 버튼 셔터 ----------
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (volumeShutter && (k == KeyEvent.KEYCODE_VOLUME_DOWN || k == KeyEvent.KEYCODE_VOLUME_UP)) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                web.evaluateJavascript("window.komorebiNativeShutter && window.komorebiNativeShutter()", null);
+            }
+            return true; // 소리 크기는 바꾸지 않아요
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    // ---------- 페이지 열기 ----------
+    private class Client extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            String url = req.getUrl().toString();
+            if (isAppUrl(url) || url.equals(OFFLINE_URL)) return false;
+            // 앱 밖 주소는 휴대폰 브라우저로 열어요
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) { }
+            return true;
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            currentUrl = url == null ? "" : url;
+            if (!isAppUrl(currentUrl)) volumeShutter = false;
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+            if (req.isForMainFrame() && isAppUrl(req.getUrl().toString())) {
+                view.loadUrl(OFFLINE_URL);
+            }
+        }
+    }
+
+    // ---------- 카메라 권한, 사진 고르기 ----------
+    private class Chrome extends WebChromeClient {
+        @Override
+        public void onPermissionRequest(final PermissionRequest request) {
+            runOnUiThread(() -> {
+                String origin = request.getOrigin() == null ? "" : request.getOrigin().toString();
+                if (!APP_URL.startsWith(origin.endsWith("/") ? origin : origin + "/")) {
+                    request.deny();
+                    return;
+                }
+                List<String> want = new ArrayList<>();
+                for (String r : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) want.add(r);
+                }
+                if (want.isEmpty()) {
+                    request.deny();
+                    return;
+                }
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(want.toArray(new String[0]));
+                } else {
+                    if (pendingPermission != null) pendingPermission.deny();
+                    pendingPermission = request;
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                }
+            });
+        }
+
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = callback;
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("image/*");
+            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            try {
+                startActivityForResult(Intent.createChooser(pick, "사진 고르기"), REQ_FILE);
+            } catch (ActivityNotFoundException e) {
+                fileCallback = null;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_CAMERA && pendingPermission != null) {
+            boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (ok) pendingPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            else pendingPermission.deny();
+            pendingPermission = null;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != REQ_FILE || fileCallback == null) return;
+        Uri[] uris = null;
+        if (result == RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                int n = data.getClipData().getItemCount();
+                uris = new Uri[n];
+                for (int i = 0; i < n; i++) uris[i] = data.getClipData().getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                uris = new Uri[]{data.getData()};
+            }
+        }
+        fileCallback.onReceiveValue(uris);
+        fileCallback = null;
+    }
+
+    // ---------- 갤러리 저장 ----------
+    String saveToGallery(byte[] bytes, String name, long dateMillis) throws Exception {
+        String safe = name == null ? "" : name.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!safe.toLowerCase().endsWith(".jpg")) safe = "komorebi_" + System.currentTimeMillis() + ".jpg";
+        long taken = dateMillis > 0 ? dateMillis : System.currentTimeMillis();
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentResolver cr = getContentResolver();
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, safe);
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + ALBUM_DIR);
+            v.put(MediaStore.Images.Media.DATE_TAKEN, taken);
+            v.put(MediaStore.Images.Media.IS_PENDING, 1);
+            Uri uri = cr.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+            if (uri == null) throw new Exception("insert failed");
+            try (OutputStream out = cr.openOutputStream(uri)) {
+                if (out == null) throw new Exception("open failed");
+                out.write(bytes);
+            } catch (Exception e) {
+                cr.delete(uri, null, null);
+                throw e;
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            cr.update(uri, done, null, null);
+            return uri.toString();
+        }
+
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE));
+            throw new Exception("no storage permission");
+        }
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM_DIR);
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("mkdir failed");
+        File f = new File(dir, safe);
+        int i = 1;
+        while (f.exists()) {
+            f = new File(dir, safe.replaceAll("\\.jpg$", "") + "_" + (i++) + ".jpg");
+        }
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(bytes);
+        }
+        f.setLastModified(taken);
+        MediaScannerConnection.scanFile(this, new String[]{f.getAbsolutePath()}, new String[]{"image/jpeg"}, null);
+        return f.getAbsolutePath();
+    }
+
+    // ---------- 웹에서 부르는 기능 ----------
+    private class Bridge {
+        private boolean allowed() {
+            return isAppUrl(currentUrl);
+        }
+
+        @JavascriptInterface
+        public String version() {
+            return BuildConfigInfo.version(MainActivity.this);
+        }
+
+        /** 사진을 갤러리(사진/Komorebi 앨범)에 저장해요. 성공하면 빈 문자열, 실패하면 이유. */
+        @JavascriptInterface
+        public String saveImage(String base64, String name, double dateMillis) {
+            if (!allowed()) return "not allowed";
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                saveToGallery(bytes, name, (long) dateMillis);
+                return "";
+            } catch (Exception e) {
+                return String.valueOf(e.getMessage());
+            }
+        }
+
+        /** 다른 앱으로 사진 보내기 */
+        @JavascriptInterface
+        public boolean share(String base64, String name) {
+            if (!allowed()) return false;
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                File dir = new File(getCacheDir(), "share");
+                if (!dir.exists()) dir.mkdirs();
+                File[] old = dir.listFiles();
+                if (old != null) for (File o : old) o.delete();
+                String safe = name == null ? "komorebi.jpg" : name.replaceAll("[^A-Za-z0-9._-]", "_");
+                if (!safe.toLowerCase().endsWith(".jpg")) safe = "komorebi.jpg";
+                File f = new File(dir, safe);
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(bytes);
+                }
+                final Uri uri = ShareProvider.uriFor(f);
+                runOnUiThread(() -> {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("image/jpeg");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivity(Intent.createChooser(send, "사진 보내기"));
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "보낼 앱이 없어요", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        /** 카메라 화면이 보일 때만 볼륨 버튼을 셔터로 써요 */
+        @JavascriptInterface
+        public void setVolumeShutter(boolean on) {
+            volumeShutter = on && allowed();
+        }
+
+        /** 인터넷 없이 처음 열었을 때 다시 시도 */
+        @JavascriptInterface
+        public void retry() {
+            runOnUiThread(() -> web.loadUrl(APP_URL));
+        }
+    }
+}

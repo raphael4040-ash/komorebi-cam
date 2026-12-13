@@ -27,3 +27,16 @@
 카메라를 못 켜면 기본 카메라로 찍은 사진을 불러와서 같은 효과를 입힐 수 있어요.
 
 정적 파일만 있어서 GitHub Pages 같은 곳에 그대로 올리면 돼요.
+
+## 안드로이드 앱 (APK)
+
+`android` 폴더는 이 웹앱을 여는 안드로이드 앱이에요. 앱은 위 웹 주소를 그대로 열기 때문에, 웹 파일을 고치면 앱을 다시 설치하지 않아도 다음에 열 때 바뀐 대로 나와요. 한 번 열고 나면 인터넷 없이도 열려요.
+
+앱에서만 되는 것:
+- 찍은 사진이 내려받기 알림 없이 갤러리의 Komorebi 앨범에 바로 들어가요 (찍은 날짜도 함께)
+- 볼륨 버튼으로 찍기 (설정에서 끄기, 창이 열려 있을 때는 원래대로 소리 크기)
+- 공유 버튼, 카메라 권한, 찍는 동안 화면 꺼짐 막기
+
+내려받기: https://github.com/raphael4040-ash/komorebi-cam/releases/latest/download/komorebi-cam.apk
+
+`android` 폴더나 `.github/workflows/android.yml` 이 바뀌면 GitHub Actions가 새 APK를 만들어 Releases에 올려요. 서명에는 저장소 비밀값 `APK_KEY_PASSWORD` 가 필요해요.

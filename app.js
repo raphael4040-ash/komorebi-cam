@@ -16,6 +16,25 @@
   const shutter = $('shutter');
   const thumb = $('thumb');
 
+  // 안드로이드 앱(APK) 안에서 열렸을 때만 있는 연결. 갤러리 저장, 볼륨 버튼, 공유를 맡아요
+  const NATIVE = (window.KomorebiNative && typeof window.KomorebiNative.saveImage === 'function') ? window.KomorebiNative : null;
+  if (NATIVE) document.documentElement.classList.add('native-app');
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1] || '');
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+  // 갤러리(사진/Komorebi 앨범)에 바로 저장. 잘 되면 true
+  async function nativeSave(blob, name, date) {
+    try {
+      const err = NATIVE.saveImage(await blobToBase64(blob), name, Number(date) || Date.now());
+      return !err;
+    } catch (e) { return false; }
+  }
+
   // ---------- 설정 (기기에 저장) ----------
   const DEFAULTS = {
     look: 'natsu',
@@ -41,7 +60,8 @@
     mirrorFront: true,
     lensId: '',
     strengths: {},  // 필름마다 색감 강도 (1이 보통)
-    roll: 0         // 필름 한 롤 모드: 0(끔), 24, 36
+    roll: 0,        // 필름 한 롤 모드: 0(끔), 24, 36
+    volumeShutter: true // 앱에서 볼륨 버튼으로 찍기
   };
   let S;
   try {
@@ -77,7 +97,7 @@
   (function detectInApp() {
     const ua = navigator.userAgent || '';
     const inApp = /KAKAOTALK|Instagram|FBAN|FBAV|FB_IAB|\bLine\/|NAVER\(inapp|DaumApps|everytimeApp|; wv\)/i.test(ua);
-    if (!inApp) return;
+    if (!inApp || NATIVE) return;
     const url = location.href;
     const link = $('openChrome');
     if (/KAKAOTALK/i.test(ua)) {
@@ -734,6 +754,11 @@
   bindSwitch('levelOn', 'level');
   bindSwitch('mirrorFrontOn', 'mirrorFront');
   bindSwitch('saveOriginalOn', 'saveOriginal');
+  bindSwitch('volumeShutterOn', 'volumeShutter');
+  if (NATIVE) {
+    $('volumeRow').classList.remove('hidden');
+    $('autoSaveLabel').textContent = '찍을 때마다 갤러리에 자동 저장';
+  }
 
   $('stampDate').addEventListener('change', (e) => { S.stampDate = e.target.value; save(); syncUI(); });
   $('quickStamp').addEventListener('click', () => { S.stampOn = !S.stampOn; save(); syncUI(); });
@@ -754,6 +779,8 @@
     $('levelOn').checked = S.level;
     $('mirrorFrontOn').checked = S.mirrorFront;
     $('saveOriginalOn').checked = S.saveOriginal;
+    $('volumeShutterOn').checked = S.volumeShutter;
+    syncVolumeKeys(); // 창 목록이 아직 없으면 안에서 조용히 넘어가요
     setSeg('aspect', S.aspect);
     $('aspectBtn').textContent = ASPECT_LABEL[S.aspect];
     setSeg('stampColor', S.stampColor);
@@ -780,8 +807,15 @@
 
   // 안드로이드 뒤로 가기 버튼을 누르면 앱이 꺼지지 않고 열린 창만 닫히게 해요
   const sheetStack = [];
+  // 앱에서는 카메라 화면이 보일 때만 볼륨 버튼이 셔터가 돼요 (창이 열려 있으면 원래대로 소리 크기)
+  function syncVolumeKeys() {
+    if (!NATIVE || typeof NATIVE.setVolumeShutter !== 'function') return;
+    try { NATIVE.setVolumeShutter(!!S.volumeShutter && sheetStack.length === 0); } catch (e) { /* 그냥 둠 */ }
+  }
+  window.komorebiNativeShutter = () => { if (!sheetStack.length) shutter.click(); };
   function hideSheet(id) {
     $(id).classList.add('hidden');
+    setTimeout(syncVolumeKeys, 0);
     if (id === 'album') clearGrid();
     if (id === 'redev') rd = null;
   }
@@ -789,6 +823,7 @@
     if (!$(id).classList.contains('hidden')) return;
     $(id).classList.remove('hidden');
     sheetStack.push(id);
+    syncVolumeKeys();
     try { history.pushState({ komorebiSheet: id }, ''); } catch (e) { /* 안 되면 그냥 둠 */ }
   }
   function closeSheet(id) {
@@ -867,6 +902,15 @@
 
   // 휴대폰에 바로 내려받기 (Download 폴더 → 갤러리에도 보여요)
   function downloadRec(rec) {
+    if (NATIVE) {
+      const when = rec.date || rec.created;
+      (async () => {
+        let ok = await nativeSave(rec.blob, rec.name, when);
+        if (rec.original) ok = (await nativeSave(rec.original, rec.originalName, when)) && ok;
+        if (!ok) toast('갤러리에 저장하지 못했어요. 앱 안 앨범에는 남아 있어요');
+      })();
+      return;
+    }
     downloadBlob(rec.blob, rec.name);
     if (rec.original) setTimeout(() => downloadBlob(rec.original, rec.originalName), 400);
   }
@@ -1260,7 +1304,7 @@
     try { return !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.jpg', { type: 'image/jpeg' })] })); }
     catch (e) { return false; }
   })();
-  if (canShareFiles) $('shareBtn').classList.remove('hidden');
+  if (canShareFiles || NATIVE) $('shareBtn').classList.remove('hidden');
 
   let viewList = [];
   let viewIdx = -1;
@@ -1462,10 +1506,30 @@
   $('shareBtn').addEventListener('click', async () => {
     const rec = viewList[viewIdx];
     if (!rec) return;
+    if (NATIVE) {
+      try { NATIVE.share(await blobToBase64(rec.blob), rec.name); } catch (e) { /* 그냥 둠 */ }
+      return;
+    }
     try {
       await navigator.share({ files: [new File([rec.blob], rec.name, { type: 'image/jpeg' })] });
     } catch (e) { /* 사용자가 닫으면 그냥 둠 */ }
   });
+
+  // 앱에서는 저장 버튼이 내려받기 대신 갤러리에 바로 넣어요
+  if (NATIVE) {
+    $('saveBtn').addEventListener('click', async (e) => {
+      e.preventDefault();
+      const rec = viewList[viewIdx];
+      if (!rec) return;
+      toast(await nativeSave(rec.blob, rec.name, rec.date || rec.created) ? '갤러리에 저장했어요' : '갤러리에 저장하지 못했어요');
+    });
+    $('saveOrigBtn').addEventListener('click', async (e) => {
+      e.preventDefault();
+      const rec = viewList[viewIdx];
+      if (!rec || !rec.original) return;
+      toast(await nativeSave(rec.original, rec.originalName || 'komorebi_original.jpg', rec.date || rec.created) ? '원본을 갤러리에 저장했어요' : '갤러리에 저장하지 못했어요');
+    });
+  }
 
   $('deleteBtn').addEventListener('click', async () => {
     const rec = viewList[viewIdx];

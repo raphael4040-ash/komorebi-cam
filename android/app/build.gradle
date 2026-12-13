@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 빌드 번호는 GitHub Actions가 넘겨줘요. 번호가 커져야 새 APK가 예전 앱 위에 덮어 설치돼요.
+def buildNo = (project.findProperty('buildNumber') ?: '1') as Integer
+
+android {
+    namespace 'io.github.raphael4040ash.komorebi'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.raphael4040ash.komorebi'
+        minSdk 24
+        // 34로 두면 안드로이드 15에서도 화면이 상태 표시줄 아래로 밀려 들어가지 않아요
+        targetSdk 34
+        versionCode buildNo
+        versionName "1.0.${buildNo}"
+    }
+
+    signingConfigs {
+        release {
+            // 서명 키는 저장소에 그대로 두지 않아요. Actions가 비밀값으로 풀어서 넘겨줘요.
+            def ks = System.getenv('KOMOREBI_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('KOMOREBI_KEY_PASSWORD')
+                keyAlias 'komorebi'
+                keyPassword System.getenv('KOMOREBI_KEY_PASSWORD')
+                storeType 'pkcs12'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig System.getenv('KOMOREBI_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
