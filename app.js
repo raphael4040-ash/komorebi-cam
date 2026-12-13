@@ -171,6 +171,33 @@
     applyPreview();
   }
 
+  // 기기가 기능이 있다고 해 놓고 실제로는 무시하는 경우가 있어요.
+  // 값을 넣고 잠시 뒤 확인해서, 안 먹으면 앱이 대신 처리하는 방식으로 바꿔요.
+  const verifyTimers = {};
+  function verifyTrack(key, value, tol, onFail) {
+    clearTimeout(verifyTimers[key]);
+    const t = track;
+    verifyTimers[key] = setTimeout(() => {
+      if (!t || t !== track || !t.getSettings) return;
+      const got = t.getSettings()[key];
+      if (typeof got !== 'number' || Math.abs(got - value) > tol) onFail();
+    }, 500);
+  }
+
+  function zoomFallback() {
+    if (!caps.zoom) return;
+    caps.zoom = null;
+    setZoom(zoom);
+  }
+  function exposureFallback() {
+    if (!caps.exposure) return;
+    caps.exposure = null;
+    const keep = ev;
+    setupEvSlider();
+    evSlider.value = clamp(keep, Number(evSlider.min), Number(evSlider.max));
+    setEv(evSlider.value);
+  }
+
   function applyTrack(c) {
     if (!track || !track.applyConstraints) return Promise.resolve();
     return track.applyConstraints({ advanced: [c] }).catch(() => {});
@@ -201,7 +228,12 @@
     const r = zoomRange();
     zoom = clamp(z, r.min, r.max);
     if (caps.zoom && !zoomRaf) {
-      zoomRaf = requestAnimationFrame(() => { zoomRaf = 0; applyTrack({ zoom }); });
+      zoomRaf = requestAnimationFrame(() => {
+        zoomRaf = 0;
+        if (!caps.zoom) return;
+        const z = zoom;
+        applyTrack({ zoom: z }).then(() => verifyTrack('zoom', z, Math.max((caps.zoom && caps.zoom.step) || 0.1, 0.1) * 1.5, zoomFallback));
+      });
     }
     applyVideoTransform();
     const shown = Math.round(zoom * 10) / 10;
@@ -269,7 +301,11 @@
   }
   function setEv(v) {
     ev = Number(v) || 0;
-    if (caps.exposure) applyTrack({ exposureCompensation: ev });
+    if (caps.exposure) {
+      const v = ev;
+      applyTrack({ exposureCompensation: v })
+        .then(() => verifyTrack('exposureCompensation', v, Math.max(caps.exposure ? caps.exposure.step || 0.1 : 0.1, 0.1) * 1.5, exposureFallback));
+    }
     showEv();
     applyPreview();
   }
@@ -388,11 +424,32 @@
     applyPreview();
   }
 
-  function openSheet(id) { $(id).classList.remove('hidden'); }
-  function closeSheet(id) {
+  // 안드로이드 뒤로 가기 버튼을 누르면 앱이 꺼지지 않고 열린 창만 닫히게 해요
+  const sheetStack = [];
+  function hideSheet(id) {
     $(id).classList.add('hidden');
     if (id === 'album') clearGrid();
   }
+  function openSheet(id) {
+    if (!$(id).classList.contains('hidden')) return;
+    $(id).classList.remove('hidden');
+    sheetStack.push(id);
+    try { history.pushState({ komorebiSheet: id }, ''); } catch (e) { /* 안 되면 그냥 둠 */ }
+  }
+  function closeSheet(id) {
+    if ($(id).classList.contains('hidden')) return;
+    if (sheetStack[sheetStack.length - 1] === id && history.state && history.state.komorebiSheet === id) {
+      history.back(); // popstate에서 닫혀요
+      return;
+    }
+    const i = sheetStack.lastIndexOf(id);
+    if (i >= 0) sheetStack.splice(i, 1);
+    hideSheet(id);
+  }
+  window.addEventListener('popstate', () => {
+    const id = sheetStack.pop();
+    if (id) hideSheet(id);
+  });
   $('openSettings').addEventListener('click', () => openSheet('settings'));
   document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeSheet(b.dataset.close)));
   document.querySelectorAll('.sheet').forEach(s => s.addEventListener('click', (e) => { if (e.target === s) closeSheet(s.id); }));
