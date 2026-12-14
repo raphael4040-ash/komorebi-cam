@@ -190,7 +190,9 @@
     } catch (e) {
       stopCamera();
       const name = e && e.name;
-      if (name === 'NotAllowedError' || name === 'SecurityError') {
+      if ((name === 'NotAllowedError' || name === 'SecurityError') && NATIVE) {
+        showCamMsg('카메라 권한이 꺼져 있어요.\n휴대폰 설정 → 애플리케이션 → こもれび → 권한에서\n카메라를 "허용"으로 바꾼 뒤 "카메라 다시 켜기"를 눌러 주세요.', true);
+      } else if (name === 'NotAllowedError' || name === 'SecurityError') {
         showCamMsg('카메라 권한이 꺼져 있어요.\n주소창 왼쪽 아이콘 → 권한 → 카메라를 "허용"으로 바꾼 뒤\n"카메라 다시 켜기"를 눌러 주세요.', true);
       } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
         showCamMsg('이 기기에서 카메라를 찾지 못했어요.\n아래 버튼으로 사진을 찍어 불러와 주세요.', true);
@@ -758,6 +760,9 @@
   if (NATIVE) {
     $('volumeRow').classList.remove('hidden');
     $('autoSaveLabel').textContent = '찍을 때마다 갤러리에 자동 저장';
+    // 앱에서는 내려받기 대신 갤러리에 들어가고, 앨범은 앱 안에 보관돼요
+    $('saveHint').textContent = '저장하면 갤러리의 Komorebi 앨범에 들어가요. 자동 저장이 켜져 있으면 찍을 때 이미 저장돼 있어요. 사진에 찍은 날짜가 들어 있어서 갤러리에서도 그날 사진으로 정리돼요.';
+    $('albumFoot').textContent = '사진은 이 앱 안에 보관돼요. 앱을 지우면 함께 지워지니, 오래 남길 사진은 갤러리에 저장해 두세요.';
   }
 
   $('stampDate').addEventListener('change', (e) => { S.stampDate = e.target.value; save(); syncUI(); });
@@ -812,7 +817,7 @@
     if (!NATIVE || typeof NATIVE.setVolumeShutter !== 'function') return;
     try { NATIVE.setVolumeShutter(!!S.volumeShutter && sheetStack.length === 0); } catch (e) { /* 그냥 둠 */ }
   }
-  window.komorebiNativeShutter = () => { if (!sheetStack.length) shutter.click(); };
+  window.komorebiNativeShutter = () => { if (!sheetStack.length && stream) shutter.click(); };
   function hideSheet(id) {
     $(id).classList.add('hidden');
     setTimeout(syncVolumeKeys, 0);

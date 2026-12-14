@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 셔터 누를 때 짧은 진동 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 안드로이드 9 이하에서만 갤러리 저장에 필요해요 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

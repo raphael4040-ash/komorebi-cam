@@ -77,9 +77,21 @@
       return rows;
     }
 
+    // 가장 최근 사진 한 장만 (전부 읽지 않고 찍은 순서 목록의 끝에서 하나)
     async function latest() {
-      const rows = await list();
-      return rows[0] || null;
+      let row = null;
+      if (!failed) {
+        try {
+          row = await tx('readonly', (st) => {
+            const req = st.index('created').openCursor(null, 'prev');
+            req.onsuccess = () => { const c = req.result; if (c) row = c.value; };
+            return null;
+          }) || row;
+        } catch (e) { failed = true; }
+      }
+      const m = mem.reduce((a, b) => (!a || b.created > a.created ? b : a), null);
+      if (m && (!row || m.created > row.created)) return m;
+      return row || null;
     }
 
     // 브라우저가 공간이 모자랄 때 먼저 지우지 않도록 부탁

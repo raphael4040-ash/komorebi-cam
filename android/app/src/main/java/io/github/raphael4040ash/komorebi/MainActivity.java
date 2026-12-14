@@ -2,6 +2,7 @@ package io.github.raphael4040ash.komorebi;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -18,6 +19,7 @@ import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -55,6 +57,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private volatile String currentUrl = "";
     private volatile boolean volumeShutter = false;
+    private boolean clearHistoryOnLoad = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -78,10 +81,6 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "KomorebiNative");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
-
-        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
-        }
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(APP_URL);
@@ -149,6 +148,14 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onPageFinished(WebView view, String url) {
+            if (clearHistoryOnLoad && isAppUrl(url)) {
+                clearHistoryOnLoad = false;
+                view.clearHistory(); // 다시 열기 전의 안내 화면으로 뒤로 가지 않게
+            }
+        }
+
+        @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             currentUrl = url == null ? "" : url;
             if (!isAppUrl(currentUrl)) volumeShutter = false;
@@ -185,9 +192,38 @@ public class MainActivity extends Activity {
                 } else {
                     if (pendingPermission != null) pendingPermission.deny();
                     pendingPermission = request;
-                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                    // 안드로이드 9 이하는 갤러리 저장 권한도 같이 물어봐요 (권한 창은 한 번에 하나만 뜰 수 있어요)
+                    if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_CAMERA);
+                    } else {
+                        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                    }
                 }
             });
+        }
+
+        // 웹의 alert, confirm 창을 주소 없이 앱 모양으로 보여요
+        @Override
+        public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
+            if (isFinishing()) return false;
+            new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setMessage(message)
+                    .setPositiveButton("확인", (d, w) -> result.confirm())
+                    .setOnCancelListener(d -> result.confirm())
+                    .show();
+            return true;
+        }
+
+        @Override
+        public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+            if (isFinishing()) return false;
+            new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setMessage(message)
+                    .setPositiveButton("확인", (d, w) -> result.confirm())
+                    .setNegativeButton("취소", (d, w) -> result.cancel())
+                    .setOnCancelListener(d -> result.cancel())
+                    .show();
+            return true;
         }
 
         @Override
@@ -214,7 +250,7 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         if (code == REQ_CAMERA && pendingPermission != null) {
-            boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            boolean ok = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
             if (ok) pendingPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
             else pendingPermission.deny();
             pendingPermission = null;
@@ -354,7 +390,10 @@ public class MainActivity extends Activity {
         /** 인터넷 없이 처음 열었을 때 다시 시도 */
         @JavascriptInterface
         public void retry() {
-            runOnUiThread(() -> web.loadUrl(APP_URL));
+            runOnUiThread(() -> {
+                clearHistoryOnLoad = true;
+                web.loadUrl(APP_URL);
+            });
         }
     }
 }
