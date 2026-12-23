@@ -456,7 +456,132 @@
     }
   }
 
-  function applyFrame(photo, frame, rand) {
+  // 둥근 네모 경로
+  function roundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function rotate90(src, clockwise) {
+    const c = makeCanvas(src.height, src.width);
+    const x = c.getContext('2d');
+    x.translate(c.width / 2, c.height / 2);
+    x.rotate((clockwise ? 1 : -1) * Math.PI / 2);
+    x.drawImage(src, -src.width / 2, -src.height / 2);
+    return c;
+  }
+
+  // 필름 가장자리: 필름 띠 위에 사진이 놓이고, 긴 변을 따라 구멍과 컷 번호가 찍혀요.
+  // 가로로 놓고 그린 다음, 세로 사진이면 다시 세워요 (글자가 필름 띠 방향을 따라가요).
+  function filmEdge(photo, rand, o) {
+    const portrait = photo.height > photo.width;
+    const p = portrait ? rotate90(photo, false) : photo;
+    const W = p.width, H = p.height;      // 가로로 놓인 사진
+    const S = H;                           // 짧은 변
+    const band = Math.round(S * 0.2);      // 위아래 필름 띠
+    const end = Math.round(S * 0.07);      // 양 끝 (다음 칸과의 틈)
+    const out = makeCanvas(W + end * 2, H + band * 2);
+    const ctx = out.getContext('2d');
+    const OW = out.width, OH = out.height;
+    const mono = !!o.mono;
+    const no = Math.max(1, Math.min(99, o.frameNo || 1));
+
+    // 필름 바탕 (살짝 따뜻한 검정, 가장자리로 갈수록 조금 밝게)
+    ctx.fillStyle = mono ? '#141414' : '#17110d';
+    ctx.fillRect(0, 0, OW, OH);
+    const base = ctx.createLinearGradient(0, 0, 0, OH);
+    base.addColorStop(0, mono ? 'rgba(70,70,70,0.35)' : 'rgba(90,54,30,0.35)');
+    base.addColorStop(0.5, 'rgba(0,0,0,0)');
+    base.addColorStop(1, mono ? 'rgba(70,70,70,0.35)' : 'rgba(90,54,30,0.35)');
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, OW, OH);
+
+    // 구멍 (빛이 그대로 비쳐 밝게 보여요)
+    const holeW = S * 0.058, holeH = S * 0.082, pitch = S * 0.165;
+    const holeTop = S * 0.03;
+    const count = Math.floor((OW - pitch * 0.2) / pitch);
+    const startX = (OW - (count - 1) * pitch - holeW) / 2 + (rand() - 0.5) * pitch * 0.3;
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,244,220,0.55)';
+    ctx.shadowBlur = S * 0.012;
+    ctx.fillStyle = '#f3ede1';
+    for (let i = -1; i <= count; i++) {
+      const x = startX + i * pitch;
+      if (x + holeW < 0 || x > OW) continue;
+      roundRect(ctx, x, holeTop, holeW, holeH, holeW * 0.22); ctx.fill();
+      roundRect(ctx, x, OH - holeTop - holeH, holeW, holeH, holeW * 0.22); ctx.fill();
+    }
+    ctx.restore();
+
+    // 가장자리 글자 (구멍과 사진 사이)
+    const ink = mono ? '#dcd6cb' : '#f0a640';
+    const glow = mono ? 'rgba(220,214,203,0.5)' : 'rgba(255,140,30,0.6)';
+    const fs = Math.max(8, Math.round(S * 0.04));
+    const gapTxt = band - holeTop - holeH;   // 구멍과 사진 사이 높이
+    const textTop = holeTop + holeH + (gapTxt - fs) / 2 + fs * 0.85;
+    const textBot = OH - band + (gapTxt - fs) / 2 + fs * 0.85;
+    ctx.save();
+    ctx.font = `700 ${fs}px "Courier New", ui-monospace, monospace`;
+    ctx.fillStyle = ink;
+    ctx.shadowColor = glow;
+    ctx.shadowBlur = fs * 0.35;
+    ctx.textBaseline = 'alphabetic';
+    const arrow = (x, y, s) => {
+      ctx.beginPath();
+      ctx.moveTo(x, y - s * 0.62);
+      ctx.lineTo(x + s * 0.62, y - s * 0.32);
+      ctx.lineTo(x, y - s * 0.02);
+      ctx.closePath();
+      ctx.fill();
+    };
+    // 위: 이름과 컷 번호
+    ctx.textAlign = 'left';
+    ctx.fillText('KOMOREBI 400', end + W * 0.06, textTop);
+    ctx.textAlign = 'right';
+    ctx.fillText(String(no), end + W * 0.94, textTop);
+    // 아래: 화살표와 반 칸 번호
+    ctx.textAlign = 'left';
+    const x1 = end + W * 0.08;
+    arrow(x1, textBot, fs);
+    ctx.fillText(String(no), x1 + fs * 0.85, textBot);
+    const x2 = end + W * 0.58;
+    arrow(x2, textBot, fs);
+    ctx.fillText(no + 'A', x2 + fs * 0.85, textBot);
+    ctx.restore();
+
+    // 사진 (모서리를 아주 살짝 둥글게)
+    ctx.save();
+    roundRect(ctx, end, band, W, H, S * 0.012);
+    ctx.clip();
+    ctx.drawImage(p, end, band);
+    // 사진 테두리 쪽이 살짝 흐려지는 느낌
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = Math.max(1, S * 0.006);
+    ctx.stroke();
+    ctx.restore();
+
+    // 필름 결 (아주 옅은 먼지)
+    const n = Math.round(OW * OH / 6000);
+    for (let i = 0; i < n; i++) {
+      const y = rand() < 0.5 ? rand() * band : OH - rand() * band;
+      ctx.fillStyle = `rgba(255,240,220,${0.04 + rand() * 0.06})`;
+      ctx.fillRect(rand() * OW, y, 1.5, 1.5);
+    }
+    return portrait ? rotate90(out, true) : out;
+  }
+
+  function applyFrame(photo, frame, rand, o) {
+    if (frame === 'film') return filmEdge(photo, rand, o || {});
     if (frame === 'polaroid') {
       const P = photo.width;
       const B = Math.min(photo.width, photo.height); // 여백은 짧은 변 기준
@@ -515,7 +640,38 @@
     if (opts.leak) applyLeak(photo, leakRand(opts.seed), !!look.mono);
     if (opts.dust) applyDust(photo, dustRand(opts.seed));
     if (opts.stamp && opts.stamp.on) drawStamp(photo.getContext('2d'), photo.width, photo.height, opts.stamp, rand);
-    return applyFrame(photo, opts.frame, rand);
+    return applyFrame(photo, opts.frame, rand, { mono: !!look.mono, frameNo: opts.frameNo });
+  }
+
+  // ---------- 이중 노출 ----------
+  // 필름에 빛을 두 번 받는 것처럼 두 장을 겹쳐요. 한 장씩 조금 어둡게 받은 뒤 빛을 더하듯(screen) 합쳐서
+  // 밝은 곳은 서로 비치고, 어두운 곳에는 다른 장면이 드러나요.
+  // a가 기준이고 b는 a 크기에 맞춰 가운데를 채워요. flipB: b를 좌우로 뒤집어 맞출 때
+  function doubleExpose(a, b, flipB) {
+    const w = a.width, h = a.height;
+    const out = makeCanvas(w, h);
+    const ctx = out.getContext('2d');
+    ctx.drawImage(a, 0, 0, w, h);
+    const A = ctx.getImageData(0, 0, w, h);
+    const bc = makeCanvas(w, h);
+    const bx = bc.getContext('2d');
+    const k = Math.max(w / b.width, h / b.height);
+    const bw = b.width * k, bh = b.height * k;
+    if (flipB) { bx.translate(w, 0); bx.scale(-1, 1); }
+    bx.imageSmoothingQuality = 'high';
+    bx.drawImage(b, (w - bw) / 2, (h - bh) / 2, bw, bh);
+    const B = bx.getImageData(0, 0, w, h);
+    const pa = A.data, pb = B.data;
+    const K = 0.8; // 한 장당 받는 빛 (조금 덜 받아야 합쳤을 때 하얗게 날아가지 않아요)
+    for (let i = 0; i < pa.length; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        const x = pa[i + c] * K, y = pb[i + c] * K;
+        pa[i + c] = 255 - (255 - x) * (255 - y) / 255;
+      }
+      pa[i + 3] = 255;
+    }
+    ctx.putImageData(A, 0, 0);
+    return out;
   }
 
   // 화면 미리보기용 CSS 필터를 강도에 맞게 바꿔요
@@ -532,5 +688,5 @@
     });
   }
 
-  global.FILM = { LOOKS, render, drawStamp, stampText, drawPreviewFx, lookCss };
+  global.FILM = { LOOKS, render, drawStamp, stampText, drawPreviewFx, lookCss, doubleExpose };
 })(window);

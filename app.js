@@ -61,7 +61,8 @@
     lensId: '',
     strengths: {},  // 필름마다 색감 강도 (1이 보통)
     roll: 0,        // 필름 한 롤 모드: 0(끔), 24, 36
-    volumeShutter: true // 앱에서 볼륨 버튼으로 찍기
+    volumeShutter: true, // 앱에서 볼륨 버튼으로 찍기
+    double: false       // 겹쳐 찍기(이중 노출)
   };
   let S;
   try {
@@ -363,6 +364,7 @@
   function toast(text, ms) {
     const el = $('toast');
     el.textContent = text;
+    el.classList.toggle('float', sheetStack.length > 0);
     el.classList.remove('hidden');
     clearTimeout(toastTimer);
     if (ms !== 0) toastTimer = setTimeout(() => el.classList.add('hidden'), ms || 2600);
@@ -546,6 +548,9 @@
     $('flashBtn').classList.toggle('hidden', !flashAvailable());
     $('flashBtn').classList.toggle('on', S.flash);
     $('flashState').textContent = S.flash ? '켬' : '끔';
+    $('dxBtn').classList.toggle('hidden', S.aspect === 'half');
+    $('dxBtn').classList.toggle('on', dxOn());
+    $('dxState').textContent = dxOn() ? '겹치기 켬' : '겹치기';
     $('timerBtn').classList.toggle('on', S.timer > 0);
     $('timerState').textContent = S.timer ? S.timer + '초' : '끔';
     syncRoll();
@@ -663,6 +668,8 @@
   function applyPreview() {
     const b = swBright();
     video.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look)) + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
+    dxGhost.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look));
+    updateDxBadge();
     const r = ASPECTS[S.aspect] || 0.75;
     finder.style.aspectRatio = String(r);
     finder.style.width = `min(100%, calc((100dvh - 290px) * ${r.toFixed(4)}))`;
@@ -716,6 +723,7 @@
   function setAspect(v) {
     if (!ASPECTS[v]) return;
     if (v !== S.aspect) halfFirst = null;
+    if (v === 'half') clearDx(); // 하프 프레임에서는 겹쳐 찍기를 쓰지 않아요
     S.aspect = v;
     save();
     syncUI();
@@ -821,7 +829,7 @@
   function hideSheet(id) {
     $(id).classList.add('hidden');
     setTimeout(syncVolumeKeys, 0);
-    if (id === 'album') clearGrid();
+    if (id === 'album') { setSelMode(false); clearGrid(); }
     if (id === 'redev') rd = null;
   }
   function openSheet(id) {
@@ -866,6 +874,16 @@
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
     return c;
+  }
+
+  // 필름 가장자리 프레임에 찍을 컷 번호. 한 롤 모드면 그 롤에서 몇 번째인지, 아니면 1~36을 돌아요
+  function nextFrameNo(countRoll) {
+    if (countRoll && S.roll) return Math.min(S.roll, roll.used + 1);
+    let n = 0;
+    try { n = Number(localStorage.getItem('komorebi.frameNo')) || 0; } catch (e) { n = 0; }
+    n = (n % 36) + 1;
+    try { localStorage.setItem('komorebi.frameNo', String(n)); } catch (e) { /* 그냥 둠 */ }
+    return n;
   }
 
   function fileName(d) {
@@ -956,7 +974,7 @@
       const source = snapshotSource(src, w, h, z);
       const opts = {
         look: S.look, strength: strengthOf(S.look), grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, aspect,
-        mirror, bright, stamp: stampOpts(photoDate), maxSide: 2048
+        mirror, bright, stamp: stampOpts(photoDate), maxSide: 2048, frameNo: nextFrameNo(countRoll)
       };
       seed = seed || newSeed();
       const dev = await develop(source, opts, seed, when);
@@ -1061,7 +1079,26 @@
     const shot = { frame, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright() };
     const seed = nextSeed;
     let rec;
-    if (S.aspect === 'half') {
+    if (dxOn()) {
+      if (!dxFirst) {
+        dxFirst = { frame, mirrorShown: shot.mirrorShown, bright: shot.bright };
+        showDxGhost();
+        syncUI();
+        toast('첫 장을 찍었어요. 겹칠 장면을 비추고 한 번 더 찍어 주세요', 3200);
+        return;
+      }
+      const a = dxFirst;
+      let merged;
+      try {
+        // 두 장 모두 화면에 보이던 방향으로 맞춰서 겹쳐요
+        merged = FILM.doubleExpose(a.frame, frame, a.mirrorShown !== shot.mirrorShown);
+      } catch (e) {
+        alert('두 장을 겹치지 못했어요. 첫 장은 남아 있으니 다시 찍어 주세요.');
+        return;
+      }
+      clearDx();
+      rec = await developShot({ frame: merged, mirrorShown: a.mirrorShown, rot: shot.rot, bright: (a.bright + shot.bright) / 2 }, seed);
+    } else if (S.aspect === 'half') {
       const panel = cropPanel(frame, ASPECTS.half, shot.mirrorShown && S.mirrorFront);
       if (!halfFirst) {
         // 첫 칸은 들고 있다가 두 번째 칸을 찍으면 한 장으로 합쳐요
@@ -1084,6 +1121,62 @@
       openViewer([rec], 0);
     }
   }
+
+  // ---------- 겹쳐 찍기 (이중 노출) ----------
+  // 첫 장은 들고 있다가 화면에 옅게 보여 주고, 두 번째 장을 찍으면 한 장으로 겹쳐요.
+  // 카메라를 바꾸거나 앱을 잠깐 나갔다 와도 첫 장은 남아 있어요.
+  const dxGhost = $('dxGhost');
+  let dxFirst = null;   // { frame, mirrorShown, bright }
+  let dxGhostUrl = null;
+  function dxOn() { return !!S.double && S.aspect !== 'half'; }
+  function clearDx() {
+    dxFirst = null;
+    if (dxGhostUrl) { URL.revokeObjectURL(dxGhostUrl); dxGhostUrl = null; }
+    dxGhost.removeAttribute('src');
+    dxGhost.classList.add('hidden');
+    updateDxBadge();
+  }
+  function showDxGhost() {
+    if (!dxFirst) return;
+    const f = dxFirst.frame;
+    const k = Math.min(1, 1000 / Math.max(f.width, f.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(f.width * k); c.height = Math.round(f.height * k);
+    c.getContext('2d').drawImage(f, 0, 0, c.width, c.height);
+    const mine = dxFirst;
+    c.toBlob((b) => {
+      if (!b || dxFirst !== mine) return;
+      if (dxGhostUrl) URL.revokeObjectURL(dxGhostUrl);
+      dxGhostUrl = URL.createObjectURL(b);
+      dxGhost.src = dxGhostUrl;
+      // 화면에 보이던 그대로 (앞 카메라는 거울처럼)
+      dxGhost.style.transform = mine.mirrorShown ? 'scaleX(-1)' : '';
+      dxGhost.classList.remove('hidden');
+    }, 'image/jpeg', 0.8);
+  }
+  function updateDxBadge() {
+    const el = $('dxBadge');
+    if (!el) return;
+    el.classList.toggle('hidden', !dxOn() || !stream);
+    el.textContent = dxFirst ? '겹쳐 찍기 2/2 · 누르면 취소' : '겹쳐 찍기 1/2';
+    el.classList.toggle('on', !!dxFirst);
+    dxGhost.classList.toggle('hidden', !dxFirst || !dxGhostUrl);
+  }
+  $('dxBtn').addEventListener('click', () => {
+    if (S.aspect === 'half') { toast('하프 프레임에서는 겹쳐 찍기를 쓸 수 없어요'); return; }
+    if (S.double && dxFirst) {
+      if (!confirm('찍어 둔 첫 장을 버리고 겹쳐 찍기를 끌까요?')) return;
+      clearDx();
+    }
+    S.double = !S.double;
+    save();
+    syncUI();
+    toast(S.double ? '겹쳐 찍기를 켰어요. 두 번 찍으면 한 장에 겹쳐져요' : '겹쳐 찍기를 껐어요', 2800);
+  });
+  $('dxBadge').addEventListener('click', () => {
+    if (!dxFirst) { toast('한 장 찍으면 화면에 옅게 남아요. 그 위에 겹칠 장면을 찍어 주세요', 3200); return; }
+    if (confirm('겹쳐 찍기 첫 장을 버리고 처음부터 다시 찍을까요?')) { clearDx(); syncUI(); }
+  });
 
   // ---------- 필름 한 롤 ----------
   // 카메라로 찍은 사진만 세요 (불러온 사진은 세지 않아요)
@@ -1158,7 +1251,7 @@
   let holdTimer = 0;
   let burst = null;
   let skipClick = false;
-  function canBurst() { return !!stream && !!video.videoWidth && !busy && !countdown && S.aspect !== 'half' && !burstBusy && rollLeft() > 0; }
+  function canBurst() { return !!stream && !!video.videoWidth && !busy && !countdown && S.aspect !== 'half' && !dxOn() && !burstBusy && rollLeft() > 0; }
   let burstBusy = false;
   shutter.addEventListener('pointerdown', () => {
     clearTimeout(holdTimer);
@@ -1233,7 +1326,7 @@
     if (skipClick) { skipClick = false; return; }
     if (burstBusy) return;
     if (countdown) { cancelCountdown(); return; }
-    if (stream && video.videoWidth && rollLeft() <= 0 && !halfFirst) { askNewRoll(true); return; }
+    if (stream && video.videoWidth && rollLeft() <= 0 && !halfFirst && !dxFirst) { askNewRoll(true); return; }
     if (!stream || !video.videoWidth) {
       $('captureInput').click();
       return;
@@ -1279,25 +1372,175 @@
     $('albumGrid').innerHTML = '';
   }
 
+  // 여러 장 고르기
+  let albumRows = [];
+  let selMode = false;
+  const selected = new Set();
+
   async function renderAlbum() {
     const rows = await Album.list();
     clearGrid();
+    albumRows = rows;
     const grid = $('albumGrid');
     $('albumEmpty').classList.toggle('hidden', rows.length > 0);
     $('albumCount').textContent = rows.length ? rows.length + '장' : '';
     $('albumMemNote').classList.toggle('hidden', !Album.isMemoryOnly());
+    // 지워진 사진은 고른 목록에서도 빼요
+    const ids = new Set(rows.map((r) => r.id));
+    [...selected].forEach((id) => { if (!ids.has(id)) selected.delete(id); });
     rows.forEach((r, i) => {
       const b = document.createElement('button');
-      b.className = 'cell';
+      b.className = 'cell' + (selected.has(r.id) ? ' sel' : '');
       const u = URL.createObjectURL(r.thumb || r.blob);
       gridUrls.push(u);
       b.style.backgroundImage = `url(${u})`;
       b.setAttribute('aria-label', '사진 ' + (i + 1));
-      b.addEventListener('click', () => openViewer(rows, i));
+      b.addEventListener('click', () => {
+        if (cellHeld) { cellHeld = false; return; }
+        if (selMode) toggleSel(r.id, b);
+        else openViewer(rows, i);
+      });
+      // 꾹 누르면 고르기 시작
+      let t = 0;
+      const cancel = () => clearTimeout(t);
+      b.addEventListener('pointerdown', () => {
+        cancel();
+        if (selMode) return;
+        t = setTimeout(() => {
+          cellHeld = true;
+          setSelMode(true);
+          toggleSel(r.id, b);
+          if (navigator.vibrate) navigator.vibrate(15);
+        }, 480);
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => b.addEventListener(ev, cancel));
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
       grid.appendChild(b);
     });
+    syncSel();
     return rows;
   }
+  let cellHeld = false;
+
+  function toggleSel(id, cell) {
+    if (selected.has(id)) selected.delete(id); else selected.add(id);
+    if (cell) cell.classList.toggle('sel', selected.has(id));
+    syncSel();
+  }
+  function setSelMode(on) {
+    selMode = !!on;
+    if (!selMode) {
+      selected.clear();
+      $('albumGrid').querySelectorAll('.cell.sel').forEach((c) => c.classList.remove('sel'));
+    }
+    syncSel();
+  }
+  function syncSel() {
+    const n = selected.size;
+    $('selectBtn').classList.toggle('hidden', albumRows.length === 0);
+    $('selectBtn').textContent = selMode ? '고르기 끝' : '여러 장 고르기';
+    $('albumGrid').classList.toggle('selecting', selMode);
+    $('selBar').classList.toggle('hidden', !selMode);
+    $('selCount').textContent = n ? `${n}장 골랐어요` : '사진을 눌러 골라 주세요';
+    $('selAll').textContent = n && n === albumRows.length ? '모두 풀기' : '모두 고르기';
+    $('selShare').classList.toggle('hidden', !(canShareFiles || NATIVE));
+    $('selShare').disabled = n === 0;
+    $('selSave').disabled = n === 0;
+  }
+  $('selectBtn').addEventListener('click', () => setSelMode(!selMode));
+  $('selAll').addEventListener('click', () => {
+    if (selected.size === albumRows.length) selected.clear();
+    else albumRows.forEach((r) => selected.add(r.id));
+    const cells = $('albumGrid').querySelectorAll('.cell');
+    albumRows.forEach((r, i) => cells[i] && cells[i].classList.toggle('sel', selected.has(r.id)));
+    syncSel();
+  });
+  const selectedRecs = () => albumRows.filter((r) => selected.has(r.id));
+
+  // 고른 사진을 한꺼번에 저장 (앱은 갤러리, 브라우저는 Download 폴더)
+  let selBusy = false;
+  $('selSave').addEventListener('click', async () => {
+    const recs = selectedRecs();
+    if (!recs.length || selBusy) return;
+    selBusy = true;
+    $('selSave').disabled = true;
+    try {
+      if (NATIVE) {
+        let ok = 0;
+        for (let i = 0; i < recs.length; i++) {
+          $('selCount').textContent = `저장 중 ${i + 1}/${recs.length}`;
+          if (await nativeSave(recs[i].blob, recs[i].name, recs[i].date || recs[i].created)) ok++;
+        }
+        toast(ok === recs.length ? `${ok}장을 갤러리에 저장했어요` : `${ok}장을 저장했고, ${recs.length - ok}장은 저장하지 못했어요`, 3200);
+      } else {
+        for (let i = 0; i < recs.length; i++) {
+          $('selCount').textContent = `내려받는 중 ${i + 1}/${recs.length}`;
+          downloadBlob(recs[i].blob, recs[i].name);
+          await sleep(450); // 한꺼번에 받으면 브라우저가 몇 장을 막을 수 있어요
+        }
+        toast(`${recs.length}장을 내려받았어요. Download 폴더와 갤러리에서 볼 수 있어요`, 3600);
+      }
+      setSelMode(false);
+    } finally {
+      selBusy = false;
+      syncSel();
+    }
+  });
+
+  // 고른 사진을 한꺼번에 공유
+  const WEB_SHARE_MAX = 10; // Chrome은 한 번에 10장까지 보내요
+  function uniqueFiles(recs) {
+    const used = new Set();
+    return recs.map((r) => {
+      let name = r.name || 'komorebi.jpg';
+      let k = 2;
+      while (used.has(name)) name = (r.name || 'komorebi.jpg').replace(/\.jpg$/i, '') + '_' + (k++) + '.jpg';
+      used.add(name);
+      return { rec: r, name };
+    });
+  }
+  $('selShare').addEventListener('click', async () => {
+    const recs = selectedRecs();
+    if (!recs.length || selBusy) return;
+    const list = uniqueFiles(recs);
+    if (NATIVE) {
+      if (typeof NATIVE.shareBegin !== 'function' || typeof NATIVE.shareAdd !== 'function' || typeof NATIVE.shareSend !== 'function') {
+        if (recs.length === 1) { try { NATIVE.share(await blobToBase64(recs[0].blob), recs[0].name); } catch (e) { /* 그냥 둠 */ } return; }
+        alert('여러 장 한꺼번에 공유는 새 버전 앱에서 돼요. 저장소의 최신 APK를 위에 덮어 설치해 주세요. 저장은 지금 앱에서도 여러 장 돼요.');
+        return;
+      }
+      selBusy = true;
+      try {
+        if (!NATIVE.shareBegin()) throw new Error('begin');
+        for (let i = 0; i < list.length; i++) {
+          $('selCount').textContent = `보낼 준비 ${i + 1}/${list.length}`;
+          if (!NATIVE.shareAdd(await blobToBase64(list[i].rec.blob), list[i].name)) throw new Error('add');
+        }
+        if (!NATIVE.shareSend()) throw new Error('send');
+      } catch (e) {
+        alert('공유하지 못했어요. 장수를 줄여서 다시 해 보세요.');
+      } finally {
+        selBusy = false;
+        syncSel();
+      }
+      return;
+    }
+    if (list.length > WEB_SHARE_MAX) {
+      alert(`한 번에 ${WEB_SHARE_MAX}장까지 공유할 수 있어요. 지금 ${list.length}장을 골랐어요. 나눠서 보내거나, 저장한 뒤 갤러리에서 보내 주세요.`);
+      return;
+    }
+    // 누른 직후에 바로 불러야 브라우저가 공유 창을 열어 줘요 (사진은 이미 메모리에 있어요)
+    const files = list.map((f) => new File([f.rec.blob], f.name, { type: 'image/jpeg' }));
+    if (!(navigator.canShare && navigator.canShare({ files }))) {
+      alert('이 브라우저에서는 여러 장을 한 번에 공유할 수 없어요. 저장을 눌러 내려받은 뒤 갤러리에서 보내 주세요.');
+      return;
+    }
+    try {
+      await navigator.share({ files });
+    } catch (e) {
+      if (e && e.name !== 'AbortError') alert('공유하지 못했어요. 장수를 줄여서 다시 해 보세요.');
+    }
+  });
 
   thumb.addEventListener('click', async () => {
     openSheet('album');

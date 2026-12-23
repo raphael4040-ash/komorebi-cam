@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -379,6 +380,74 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return false;
             }
+        }
+
+        // ---------- 여러 장 한꺼번에 보내기: shareBegin → shareAdd(여러 번) → shareSend ----------
+        private final ArrayList<File> pendingShare = new ArrayList<>();
+
+        @JavascriptInterface
+        public synchronized boolean shareBegin() {
+            if (!allowed()) return false;
+            pendingShare.clear();
+            File dir = new File(getCacheDir(), "share");
+            if (!dir.exists()) dir.mkdirs();
+            File[] old = dir.listFiles();
+            if (old != null) for (File o : old) o.delete();
+            return true;
+        }
+
+        @JavascriptInterface
+        public synchronized boolean shareAdd(String base64, String name) {
+            if (!allowed() || pendingShare.size() >= 100) return false;
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                File dir = new File(getCacheDir(), "share");
+                if (!dir.exists()) dir.mkdirs();
+                String safe = name == null ? "komorebi.jpg" : name.replaceAll("[^A-Za-z0-9._-]", "_");
+                if (!safe.toLowerCase().endsWith(".jpg") || safe.startsWith(".")) safe = "komorebi.jpg";
+                File f = new File(dir, safe);
+                int i = 2;
+                while (f.exists()) {
+                    f = new File(dir, safe.replaceAll("(?i)\\.jpg$", "") + "_" + (i++) + ".jpg");
+                }
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(bytes);
+                }
+                pendingShare.add(f);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public synchronized boolean shareSend() {
+            if (!allowed() || pendingShare.isEmpty()) return false;
+            final ArrayList<Uri> uris = new ArrayList<>();
+            for (File f : pendingShare) uris.add(ShareProvider.uriFor(f));
+            pendingShare.clear();
+            runOnUiThread(() -> {
+                Intent send;
+                if (uris.size() == 1) {
+                    send = new Intent(Intent.ACTION_SEND);
+                    send.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+                } else {
+                    send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                    send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                }
+                send.setType("image/jpeg");
+                // 받는 앱이 사진을 읽을 수 있게 모든 사진에 읽기 허락을 붙여요
+                ClipData clip = ClipData.newRawUri("", uris.get(0));
+                for (int k = 1; k < uris.size(); k++) clip.addItem(new ClipData.Item(uris.get(k)));
+                send.setClipData(clip);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivity(Intent.createChooser(send, uris.size() + "장 보내기"));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "보낼 앱이 없어요", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return true;
         }
 
         /** 카메라 화면이 보일 때만 볼륨 버튼을 셔터로 써요 */
