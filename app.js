@@ -194,7 +194,10 @@
             stream = await navigator.mediaDevices.getUserMedia(want);
             S.ptzDenied = true;
             save();
-            setTimeout(() => toast('실제 줌 권한이 없어서 화면을 키우는 방식으로 확대해요. 설정 → 화질에서 다시 켤 수 있어요', 4200), 600);
+            // 앱(APK)은 이 권한을 받을 수 없는 경우가 많아서, 설정으로 보내지 않아요
+            setTimeout(() => toast(NATIVE
+              ? '이 앱에서는 카메라 자체 줌을 쓸 수 없어서 화면을 키우는 방식으로 확대해요'
+              : '실제 줌 권한이 없어서 화면을 키우는 방식으로 확대해요. 설정 → 화질에서 다시 켤 수 있어요', 4200), 600);
             e = null;
           } catch (e1) { e = e1; }
         }
@@ -1043,6 +1046,31 @@
   // 다시 뽑기용 원본은 이번에 켠 동안 찍은 최근 몇 장만 들고 있어요
   const sources = new Map(); // 앨범 id → { source, opts, seed }
   const KEEP_SOURCE = 6;
+  // 큰 사진은 한 장이 50~90MB라, 장수 대신 픽셀 합으로 줄여요 (빠진 사진도 앨범에서 다시 불러와요)
+  const SOURCE_PX_BUDGET = 26e6;
+  function keepSource(id, entry) {
+    sources.delete(id);
+    sources.set(id, entry);
+    let px = 0;
+    sources.forEach((e) => { px += e.source.width * e.source.height; });
+    while (sources.size > 1 && (sources.size > KEEP_SOURCE || px > SOURCE_PX_BUDGET)) {
+      const [k, e] = sources.entries().next().value;
+      px -= e.source.width * e.source.height;
+      sources.delete(k);
+    }
+  }
+  // 긴 변이 cap보다 크면 줄인 사본, 아니면 그대로
+  function fitCanvas(c, cap) {
+    const k = cap / Math.max(c.width, c.height);
+    if (k >= 1) return c;
+    const o = document.createElement('canvas');
+    o.width = Math.max(1, Math.round(c.width * k));
+    o.height = Math.max(1, Math.round(c.height * k));
+    const x = o.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(c, 0, 0, o.width, o.height);
+    return o;
+  }
 
   // 원본을 (줌만큼 가운데를 잘라) 저장 크기에 맞게 줄여서 들고 있기
   function snapshotSource(src, w, h, z, cap) {
@@ -1153,7 +1181,9 @@
     shutter.disabled = true;
     const when = photoDate || new Date();
     try {
-      const source = snapshotSource(src, w, h, z);
+      // 이미 알맞은 크기의 캔버스면 그대로 써요 (큰 사진을 한 번 더 복사하지 않도록)
+      const source = (src instanceof HTMLCanvasElement && z <= 1.001 && src.width === w && src.height === h && Math.max(w, h) <= sourceCap())
+        ? src : snapshotSource(src, w, h, z);
       const opts = {
         look: S.look, strength: strengthOf(S.look), grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, lens: S.lens, aspect,
         mirror, bright, stamp: stampOpts(photoDate), maxSide: maxSide(), frameNo: nextFrameNo(countRoll)
@@ -1173,8 +1203,7 @@
       }
       const rec = await Album.add(record);
       if (countRoll) useFrame();
-      sources.set(rec.id, { source, opts, seed });
-      if (sources.size > KEEP_SOURCE) sources.delete(sources.keys().next().value);
+      keepSource(rec.id, { source, opts, seed });
       Album.askPersist();
       if (S.autoSave) downloadRec(rec);
       setThumb(rec);
@@ -1216,8 +1245,11 @@
   }
 
   // 하프 프레임 두 칸을 나란히 붙이기
-  function composeHalf(a, b) {
-    const H = Math.min(a.height, b.height);
+  function composeHalf(a, b, cap) {
+    let H = Math.min(a.height, b.height);
+    // 두 칸을 붙이면 가로가 세로의 1.5배쯤 돼요. 저장 크기보다 커지지 않게 줄여요
+    const wide = ASPECTS.half * (2 + HALF_GAP);
+    if (cap && H * Math.max(1, wide) > cap) H = Math.floor(cap / Math.max(1, wide));
     const pw = Math.round(H * ASPECTS.half);
     const gap = Math.round(pw * HALF_GAP);
     const c = document.createElement('canvas');
@@ -1262,7 +1294,7 @@
     }
     if (t !== track || !blob) return null;
     let bmp;
-    try { bmp = await createImageBitmap(blob); } catch (e) { return null; }
+    try { bmp = await decodeCapped(blob, sourceCap()); } catch (e) { return null; }
     const hwZoom = caps.zoom && zoom > 1.05 ? zoom / Math.max(1, caps.zoom.min) : 1;
     const best = pickTransform(bmp, ref, z, hwZoom);
     if (!best) { bmp.close && bmp.close(); hqFailures++; return null; }
@@ -1271,6 +1303,35 @@
     const out = transformPhoto(bmp, best, z * best.scale, sourceCap(), ref.width / ref.height);
     bmp.close && bmp.close();
     return out;
+  }
+
+  // JPEG 머리에서 가로세로 크기만 읽어요 (전체를 풀지 않고)
+  async function jpegSize(blob) {
+    try {
+      const d = new Uint8Array(await blob.slice(0, 512 * 1024).arrayBuffer());
+      if (d[0] !== 0xFF || d[1] !== 0xD8) return null;
+      let i = 2;
+      while (i + 9 < d.length) {
+        if (d[i] !== 0xFF) { i++; continue; }
+        const m = d[i + 1];
+        if (m === 0xFF) { i++; continue; }
+        if (m === 0x01 || (m >= 0xD0 && m <= 0xD8)) { i += 2; continue; }
+        if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
+          return { h: (d[i + 5] << 8) | d[i + 6], w: (d[i + 7] << 8) | d[i + 8] };
+        }
+        i += 2 + ((d[i + 2] << 8) | d[i + 3]);
+      }
+    } catch (e) { /* 못 읽으면 그냥 풀어요 */ }
+    return null;
+  }
+  // 5천만 화소처럼 아주 큰 사진은 풀 때부터 줄여서 메모리를 아껴요.
+  // 짧은 변도 cap보다 클 때만 줄이니, 사진 방향이 어떻든 긴 변은 cap 이상으로 남아요
+  async function decodeCapped(blob, cap) {
+    const dim = await jpegSize(blob);
+    if (dim && dim.w > 0 && dim.h > 0 && Math.min(dim.w, dim.h) > cap) {
+      try { return await createImageBitmap(blob, { resizeWidth: Math.round(cap), resizeQuality: 'high' }); } catch (e) { /* 아래에서 그대로 */ }
+    }
+    return createImageBitmap(blob);
   }
 
   // 사진을 돌리고(0/90/180/270), 필요하면 뒤집고, 가운데를 잘라 aspect(가로/세로)에 맞춰요
@@ -1386,7 +1447,8 @@
     let rec;
     if (dxOn()) {
       if (!dxFirst) {
-        dxFirst = { frame, mirrorShown: shot.mirrorShown, bright: shot.bright };
+        // 기다리는 동안 메모리를 덜 쓰도록 저장 크기에 맞춰 줄여 둬요
+        dxFirst = { frame: fitCanvas(frame, maxSide()), mirrorShown: shot.mirrorShown, bright: shot.bright };
         showDxGhost();
         syncUI();
         toast('첫 장을 찍었어요. 겹칠 장면을 비추고 한 번 더 찍어 주세요', 3200);
@@ -1396,7 +1458,7 @@
       let merged;
       try {
         // 두 장 모두 화면에 보이던 방향으로 맞춰서 겹쳐요
-        merged = FILM.doubleExpose(a.frame, frame, a.mirrorShown !== shot.mirrorShown);
+        merged = FILM.doubleExpose(a.frame, fitCanvas(frame, maxSide()), a.mirrorShown !== shot.mirrorShown);
       } catch (e) {
         alert('두 장을 겹치지 못했어요. 첫 장은 남아 있으니 다시 찍어 주세요.');
         return;
@@ -1411,7 +1473,7 @@
         syncUI();
         return;
       }
-      const both = composeHalf(halfFirst.panel, panel);
+      const both = composeHalf(halfFirst.panel, panel, sourceCap());
       halfFirst = null;
       rec = await takeFrom(both, both.width, both.height, {
         mirror: false, bright: shot.bright, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal, countRoll: true
@@ -1925,8 +1987,7 @@
       c.width = img.naturalWidth; c.height = img.naturalHeight;
       c.getContext('2d').drawImage(img, 0, 0);
       const entry = { source: c, opts: Object.assign({}, rec.dev.opts), seed: rec.dev.seed };
-      sources.set(rec.id, entry);
-      if (sources.size > KEEP_SOURCE) sources.delete(sources.keys().next().value);
+      keepSource(rec.id, entry);
       return entry;
     } finally {
       URL.revokeObjectURL(url);
@@ -2042,7 +2103,7 @@
         src: rec.src || await toBlob(entry.source, 0.9), dev: { opts, seed }
       };
       const added = await Album.add(record);
-      sources.set(added.id, { source: entry.source, opts, seed });
+      keepSource(added.id, { source: entry.source, opts, seed });
       if (S.autoSave) downloadRec(added);
       setThumb(await Album.latest());
       if (!$('album').classList.contains('hidden')) renderAlbum();
