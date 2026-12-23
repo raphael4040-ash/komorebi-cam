@@ -34,6 +34,7 @@
   <main>
     <div id="finder" class="finder">
       <video id="video" playsinline autoplay muted></video>
+      <div id="lookTint" class="look-tint"></div>
       <img id="dxGhost" class="dx-ghost hidden" alt="">
       <canvas id="fxLeak" class="fx-leak"></canvas>
       <canvas id="fxGrain" class="fx-grain"></canvas>
@@ -43,6 +44,7 @@
       <div id="focusRing" class="focus-ring hidden"></div>
       <div id="toast" class="toast hidden"></div>
       <div class="vignette"></div>
+      <div id="lensFx" class="lens-fx"></div>
       <div id="flash" class="flash"></div>
 
       <!-- 촬영 도구: 플래시, 타이머, 밝기 -->
@@ -107,6 +109,7 @@
         <input id="pickInput" type="file" accept="image/*" hidden>
       </label>
       <button id="quickStamp" class="link-btn">날짜 스탬프: <b id="quickStampState">켜짐</b></button>
+      <button id="openPresets" class="link-btn">설정 묶음: <b id="presetState">고르기</b></button>
     </div>
   </main>
 
@@ -215,6 +218,23 @@
           <button data-v="film">필름 가장자리</button>
         </div>
         <small class="hint">필름 가장자리는 구멍이 난 필름 띠 위에 사진을 올리고 컷 번호를 찍어 줘요. 필름 한 롤 모드를 켜면 컷 번호가 남은 장수와 맞춰져요.</small>
+      </section>
+
+      <section>
+        <h3>렌즈 효과</h3>
+        <div class="seg" id="lens">
+          <button data-v="none">없음</button>
+          <button data-v="vignette">가장자리 어둡게</button>
+          <button data-v="soft">빛 번짐</button>
+          <button data-v="toy">토이 카메라</button>
+        </div>
+        <small class="hint">빛 번짐은 밝은 곳 둘레로 따뜻한 빛이 번지고 사진이 살짝 뿌예져요. 토이 카메라는 가운데가 부풀어 보이고 가장자리가 어둡고 흐려져요. 찍기 전 화면에는 어두워지는 정도만 비슷하게 보이고, 번짐과 휘어짐은 찍은 사진에서 보여요.</small>
+      </section>
+
+      <section>
+        <h3>설정 묶음</h3>
+        <small class="hint">필름, 색감 강도, 렌즈 효과, 프레임, 화면비, 날짜 스탬프, 질감을 이름 붙여 저장해 두고 한 번에 불러와요.</small>
+        <div class="row"><button id="openPresets2" class="btn ghost small">설정 묶음 열기</button></div>
       </section>
 
       <section>
@@ -340,6 +360,15 @@
         </div>
       </section>
       <section>
+        <h3>렌즈 효과</h3>
+        <div class="seg" id="rdLens">
+          <button data-v="none">없음</button>
+          <button data-v="vignette">가장자리 어둡게</button>
+          <button data-v="soft">빛 번짐</button>
+          <button data-v="toy">토이 카메라</button>
+        </div>
+      </section>
+      <section>
         <h3>프레임</h3>
         <div class="seg" id="rdFrame">
           <button data-v="none">없음</button>
@@ -353,6 +382,23 @@
         <button id="rdSave" class="btn">새 사진으로 저장</button>
       </div>
       <p class="foot">원래 사진은 그대로 두고, 바꾼 사진을 하나 더 만들어요.</p>
+    </div>
+  </div>
+
+  <!-- 설정 묶음 -->
+  <div id="presets" class="sheet hidden" role="dialog" aria-label="설정 묶음">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <h2>설정 묶음</h2>
+        <button class="icon-btn" data-close="presets" aria-label="닫기">✕</button>
+      </div>
+      <p class="hint">지금 고른 필름, 색감 강도, 렌즈 효과, 프레임, 화면비, 날짜 스탬프(넣기, 색, 형식), 빛샘·먼지·그레인을 이름 붙여 저장해요. 저장한 묶음을 누르면 한 번에 불러와요.</p>
+      <div class="preset-new">
+        <input id="presetName" class="date-input" type="text" maxlength="16" placeholder="이름 (예: 바닷가 오후)" autocomplete="off" enterkeyhint="done">
+        <button id="presetSave" class="btn small">지금 설정 저장</button>
+      </div>
+      <div id="presetList" class="preset-list"></div>
+      <p id="presetEmpty" class="empty hidden">아직 저장한 묶음이 없어요.</p>
     </div>
   </div>
 

@@ -45,7 +45,63 @@
       g: null, b: null,
       vignette: 0.4, grain: 1.35,
       css: 'grayscale(1) contrast(1.12) brightness(1.02)'
+    },
+    {
+      id: 'hinata', name: '히나타', jp: '陽', desc: '따뜻한 네거티브',
+      swatch: 'linear-gradient(90deg,#f3d9a4,#9aa678)',
+      sat: 1.0,
+      // 그늘은 살짝 초록빛으로 들뜨고, 밝은 곳은 크림색으로 부드럽게
+      r: [[0, 22], [64, 80], [128, 152], [192, 218], [255, 252]],
+      g: [[0, 24], [64, 77], [128, 139], [192, 202], [255, 240]],
+      b: [[0, 24], [64, 66], [128, 118], [192, 178], [255, 214]],
+      vignette: 0.3, grain: 1.0,
+      css: 'sepia(.12) saturate(1.02) contrast(.95) brightness(1.04) hue-rotate(-3deg)',
+      tint: 'rgba(240,196,130,.22)'
+    },
+    {
+      id: 'iroase', name: '이로아세', jp: '褪', desc: '바랜 슬라이드',
+      swatch: 'linear-gradient(90deg,#e6c3c8,#8fa0b4)',
+      sat: 0.72,
+      // 검은색이 붕 뜨고 대비가 낮은, 오래된 슬라이드처럼 분홍빛으로 바랜 색
+      r: [[0, 44], [64, 92], [128, 150], [192, 204], [255, 236]],
+      g: [[0, 34], [64, 78], [128, 130], [192, 186], [255, 226]],
+      b: [[0, 52], [64, 92], [128, 140], [192, 190], [255, 226]],
+      vignette: 0.22, grain: 0.9,
+      css: 'saturate(.7) contrast(.82) brightness(1.06) sepia(.1) hue-rotate(-14deg)',
+      tint: 'rgba(214,128,176,.22)'
+    },
+    {
+      id: 'yoru', name: '요루', jp: '夜', desc: '푸르고 깊은 밤',
+      swatch: 'linear-gradient(90deg,#9fb9e0,#1f2f5a)',
+      sat: 0.9,
+      // 전구 빛에 맞춘 필름처럼 전체가 푸르고, 그늘이 깊은 남색으로
+      r: [[0, 8], [64, 46], [128, 112], [192, 186], [255, 240]],
+      g: [[0, 14], [64, 60], [128, 128], [192, 198], [255, 246]],
+      b: [[0, 34], [64, 92], [128, 162], [192, 220], [255, 252]],
+      vignette: 0.45, grain: 1.3,
+      css: 'saturate(.88) contrast(1.06) brightness(.98) hue-rotate(6deg)',
+      tint: 'rgba(40,92,200,.34)'
+    },
+    {
+      id: 'midori', name: '미도리', jp: '森', desc: '숲빛 초록',
+      swatch: 'linear-gradient(90deg,#b8d4b0,#3f6b5e)',
+      sat: 0.88,
+      // 빨강은 차분하게, 초록과 청록이 살아나는 서늘한 색
+      r: [[0, 16], [64, 58], [128, 124], [192, 196], [255, 244]],
+      g: [[0, 26], [64, 78], [128, 142], [192, 206], [255, 246]],
+      b: [[0, 28], [64, 72], [128, 128], [192, 190], [255, 232]],
+      vignette: 0.32, grain: 1.0,
+      css: 'saturate(.88) contrast(.95) brightness(1.03) hue-rotate(6deg)',
+      tint: 'rgba(60,150,112,.2)'
     }
+  ];
+
+  // ---------- 렌즈 효과 ----------
+  const LENSES = [
+    { id: 'none', name: '없음' },
+    { id: 'vignette', name: '가장자리 어둡게' },
+    { id: 'soft', name: '빛 번짐' },
+    { id: 'toy', name: '토이 카메라' }
   ];
 
   // ---------- 도구 ----------
@@ -203,6 +259,147 @@
       }
     }
     ctx.putImageData(img, 0, 0);
+  }
+
+  // ---------- 2-1. 렌즈 효과 ----------
+  // 캔버스를 작게 줄였다 다시 키워서 흐리게 만들어요 (어떤 브라우저에서도 같은 결과)
+  function blurred(src, div) {
+    const w = src.width, h = src.height;
+    const sw = Math.max(2, Math.round(w / div)), sh = Math.max(2, Math.round(h / div));
+    const a = makeCanvas(sw, sh);
+    const ax = a.getContext('2d');
+    ax.imageSmoothingQuality = 'high';
+    ax.drawImage(src, 0, 0, sw, sh);
+    // 한 번 더 반으로 줄였다 키워서 계단 무늬 없이 부드럽게
+    const b = makeCanvas(Math.max(1, sw >> 1), Math.max(1, sh >> 1));
+    const bx = b.getContext('2d');
+    bx.imageSmoothingQuality = 'high';
+    bx.drawImage(a, 0, 0, b.width, b.height);
+    ax.clearRect(0, 0, sw, sh);
+    ax.drawImage(b, 0, 0, sw, sh);
+    const out = makeCanvas(w, h);
+    const ox = out.getContext('2d');
+    ox.imageSmoothingQuality = 'high';
+    ox.drawImage(a, 0, 0, w, h);
+    return out;
+  }
+
+  // 가운데는 그대로, 가장자리로 갈수록 어둡게 (곱하기)
+  function darkEdges(canvas, inner, edge) {
+    const w = canvas.width, h = canvas.height;
+    const ctx = canvas.getContext('2d');
+    const R = Math.hypot(w, h) / 2;
+    const g = ctx.createRadialGradient(w / 2, h / 2, R * inner, w / 2, h / 2, R);
+    g.addColorStop(0, 'rgb(255,255,255)');
+    g.addColorStop(0.5, `rgb(${Math.round(255 - (255 - edge) * 0.35)},${Math.round(255 - (255 - edge) * 0.36)},${Math.round(255 - (255 - edge) * 0.38)})`);
+    g.addColorStop(1, `rgb(${edge},${edge - 3},${edge - 6})`);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
+  // 토이 카메라: 가운데가 부풀어 보이는 술통 왜곡 + 가장자리 색 번짐(색수차)
+  function toyWarp(canvas) {
+    const w = canvas.width, h = canvas.height;
+    const ctx = canvas.getContext('2d');
+    const src = ctx.getImageData(0, 0, w, h).data;
+    const out = ctx.createImageData(w, h);
+    const d = out.data;
+    const cx = (w - 1) / 2, cy = (h - 1) / 2;
+    const R = Math.hypot(cx, cy);
+    const K = 0.16;              // 왜곡 세기 (모서리는 모서리에 그대로 닿아요)
+    const CA = 0.006;            // 가장자리에서 빨강과 파랑이 어긋나는 정도
+    const sample = (x, y, c) => {
+      if (x < 0) x = 0; else if (x > w - 1) x = w - 1;
+      if (y < 0) y = 0; else if (y > h - 1) y = h - 1;
+      const x0 = x | 0, y0 = y | 0;
+      const x1 = x0 < w - 1 ? x0 + 1 : x0, y1 = y0 < h - 1 ? y0 + 1 : y0;
+      const fx = x - x0, fy = y - y0;
+      const i00 = (y0 * w + x0) * 4 + c, i10 = (y0 * w + x1) * 4 + c;
+      const i01 = (y1 * w + x0) * 4 + c, i11 = (y1 * w + x1) * 4 + c;
+      const top = src[i00] + (src[i10] - src[i00]) * fx;
+      const bot = src[i01] + (src[i11] - src[i01]) * fx;
+      return top + (bot - top) * fy;
+    };
+    let i = 0;
+    for (let y = 0; y < h; y++) {
+      const dy = y - cy;
+      for (let x = 0; x < w; x++, i += 4) {
+        const dx = x - cx;
+        const r2 = (dx * dx + dy * dy) / (R * R);
+        const s = (1 + K * r2) / (1 + K);
+        const ca = CA * r2;
+        d[i] = sample(cx + dx * s * (1 + ca), cy + dy * s * (1 + ca), 0);
+        d[i + 1] = sample(cx + dx * s, cy + dy * s, 1);
+        d[i + 2] = sample(cx + dx * s * (1 - ca), cy + dy * s * (1 - ca), 2);
+        d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(out, 0, 0);
+  }
+
+  // 가장자리만 흐리게 (싼 플라스틱 렌즈 느낌)
+  function softEdges(canvas, amount) {
+    const w = canvas.width, h = canvas.height;
+    const b = blurred(canvas, Math.max(4, Math.max(w, h) / 260));
+    const bx = b.getContext('2d');
+    const R = Math.hypot(w, h) / 2;
+    const g = bx.createRadialGradient(w / 2, h / 2, R * 0.35, w / 2, h / 2, R);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(1, `rgba(0,0,0,${amount})`);
+    bx.globalCompositeOperation = 'destination-in';
+    bx.fillStyle = g;
+    bx.fillRect(0, 0, w, h);
+    canvas.getContext('2d').drawImage(b, 0, 0);
+  }
+
+  // 빛 번짐: 밝은 곳 둘레로 따뜻한 빛이 번지고(할레이션), 전체가 살짝 뿌옇게
+  function bloom(canvas, mono) {
+    const w = canvas.width, h = canvas.height;
+    const ctx = canvas.getContext('2d');
+    const div = Math.max(4, Math.max(w, h) / 220);
+    const sw = Math.max(2, Math.round(w / div)), sh = Math.max(2, Math.round(h / div));
+    const small = makeCanvas(sw, sh);
+    const sx = small.getContext('2d');
+    sx.imageSmoothingQuality = 'high';
+    sx.drawImage(canvas, 0, 0, sw, sh);
+    const img = sx.getImageData(0, 0, sw, sh);
+    const p = img.data;
+    for (let i = 0; i < p.length; i += 4) {
+      const l = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      let v = (l - 178) / 72;
+      v = v <= 0 ? 0 : Math.pow(Math.min(1, v), 1.1);
+      if (mono) { p[i] = p[i + 1] = p[i + 2] = 255 * v; }
+      else { p[i] = 255 * v; p[i + 1] = 170 * v; p[i + 2] = 110 * v; } // 붉은 주황 할레이션
+      p[i + 3] = 255;
+    }
+    sx.putImageData(img, 0, 0);
+    const glow = blurred(blurred(small, 6), 3);
+    const halo = blurred(small, 1.5);
+    const mist = blurred(canvas, div * 1.5);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.imageSmoothingQuality = 'high';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(glow, 0, 0, w, h);
+    ctx.globalAlpha = 0.6;
+    ctx.drawImage(halo, 0, 0, w, h);
+    ctx.globalAlpha = 0.16; // 미스트 필터처럼 전체를 조금 뿌옇게
+    ctx.drawImage(mist, 0, 0);
+    ctx.restore();
+  }
+
+  // 모양을 바꾸는 효과는 색감을 입히기 전에
+  function applyLensShape(canvas, lens) {
+    if (lens === 'toy') toyWarp(canvas);
+  }
+  // 빛과 관련된 효과는 색감을 입힌 뒤에
+  function applyLensLight(canvas, lens, mono) {
+    if (lens === 'vignette') darkEdges(canvas, 0.32, 108);
+    else if (lens === 'soft') bloom(canvas, mono);
+    else if (lens === 'toy') { softEdges(canvas, 0.9); darkEdges(canvas, 0.22, 62); }
   }
 
   // ---------- 3. 굵은 그레인(뭉친 입자) ----------
@@ -634,7 +831,10 @@
     const rand = mulberry32(opts.seed || 1);
     const aspect = opts.aspect || (opts.frame === 'polaroid' ? 1 : 3 / 4);
     const photo = cropTo(source, srcW, srcH, aspect, opts.maxSide || 2048, opts.mirror, opts.bright);
+    const lens = opts.lens || 'none';
+    applyLensShape(photo, lens);
     applyLook(photo, look, opts.grain, rand, opts.strength);
+    applyLensLight(photo, lens, !!look.mono);
     applyGrain(photo, look, opts.grain, rand);
     // 빛샘과 먼지는 따로 뽑아서, 찍기 전 화면에 같은 모양을 미리 보여 줄 수 있어요
     if (opts.leak) applyLeak(photo, leakRand(opts.seed), !!look.mono);
@@ -688,5 +888,5 @@
     });
   }
 
-  global.FILM = { LOOKS, render, drawStamp, stampText, drawPreviewFx, lookCss, doubleExpose };
+  global.FILM = { LOOKS, LENSES, render, drawStamp, stampText, drawPreviewFx, lookCss, doubleExpose };
 })(window);

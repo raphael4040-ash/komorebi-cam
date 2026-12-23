@@ -62,7 +62,8 @@
     strengths: {},  // 필름마다 색감 강도 (1이 보통)
     roll: 0,        // 필름 한 롤 모드: 0(끔), 24, 36
     volumeShutter: true, // 앱에서 볼륨 버튼으로 찍기
-    double: false       // 겹쳐 찍기(이중 노출)
+    double: false,      // 겹쳐 찍기(이중 노출)
+    lens: 'none'        // 렌즈 효과: none, vignette, soft, toy
   };
   let S;
   try {
@@ -70,6 +71,7 @@
     S = Object.assign({}, DEFAULTS, stored);
     // 예전 버전은 폴라로이드면 정사각형이었어요
     if (!('aspect' in stored) && stored.frame === 'polaroid') S.aspect = '1:1';
+    if (!FILM.LENSES.some((l) => l.id === S.lens)) S.lens = 'none';
   } catch (e) { S = Object.assign({}, DEFAULTS); }
 
   // 화면비 (가로 / 세로)
@@ -667,8 +669,14 @@
 
   function applyPreview() {
     const b = swBright();
-    video.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look)) + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
+    const soft = S.lens === 'soft' ? ' contrast(.92) brightness(1.03)' : '';
+    video.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look)) + soft + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
     dxGhost.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look));
+    // 색을 따로 덧칠해야 비슷해 보이는 필름 (푸른 밤 등)
+    const tint = $('lookTint');
+    tint.style.background = currentLook().tint || 'transparent';
+    tint.style.opacity = String(Math.min(1, strengthOf(S.look)));
+    $('lensFx').dataset.lens = S.lens;
     updateDxBadge();
     const r = ASPECTS[S.aspect] || 0.75;
     finder.style.aspectRatio = String(r);
@@ -707,6 +715,7 @@
   bindSeg('stampFormat', 'stampFormat');
   bindSeg('stampDateMode', 'stampDateMode');
   bindSeg('frame', 'frame');
+  bindSeg('lens', 'lens');
   // 폴라로이드를 고르면 정사각형으로 맞춰 줘요 (나중에 바꿀 수 있어요)
   $('frame').addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -782,6 +791,11 @@
 
   function syncUI() {
     films.querySelectorAll('.film').forEach(b => b.classList.toggle('on', b.dataset.v === S.look));
+    const onFilm = films.querySelector('.film.on');
+    if (onFilm && films.scrollWidth > films.clientWidth) {
+      const l = onFilm.offsetLeft - films.offsetLeft, r = l + onFilm.offsetWidth;
+      if (l < films.scrollLeft || r > films.scrollLeft + films.clientWidth) films.scrollTo({ left: Math.max(0, l - 24), behavior: 'smooth' });
+    }
     $('stampOn').checked = S.stampOn;
     $('leakOn').checked = S.leak;
     $('dustOn').checked = S.dust;
@@ -800,6 +814,8 @@
     setSeg('stampFormat', S.stampFormat);
     setSeg('stampDateMode', S.stampDateMode);
     setSeg('frame', S.frame);
+    setSeg('lens', S.lens);
+    syncPresetState();
     setSeg('grain', S.grain);
     setSeg('strength', strengthOf(S.look));
     $('strengthLook').textContent = currentLook().name;
@@ -831,6 +847,7 @@
     setTimeout(syncVolumeKeys, 0);
     if (id === 'album') { setSelMode(false); clearGrid(); }
     if (id === 'redev') rd = null;
+    if (id === 'presets') $('presetName').blur();
   }
   function openSheet(id) {
     if (!$(id).classList.contains('hidden')) return;
@@ -856,6 +873,123 @@
   $('openSettings').addEventListener('click', () => openSheet('settings'));
   document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeSheet(b.dataset.close)));
   document.querySelectorAll('.sheet').forEach(s => s.addEventListener('click', (e) => { if (e.target === s) closeSheet(s.id); }));
+
+  // ---------- 설정 묶음 ----------
+  // 필름, 색감 강도, 렌즈 효과, 프레임, 화면비, 날짜 스탬프, 질감을 이름 붙여 저장하고 한 번에 불러와요
+  const PRESET_KEYS = ['look', 'strength', 'lens', 'frame', 'aspect', 'stampOn', 'stampColor', 'stampFormat', 'leak', 'dust', 'grain'];
+  const PRESET_MAX = 20;
+  let presets = [];
+  try {
+    const p = JSON.parse(localStorage.getItem('komorebi.presets') || '[]');
+    if (Array.isArray(p)) presets = p.filter((x) => x && typeof x.name === 'string' && x.cfg && typeof x.cfg === 'object');
+  } catch (e) { presets = []; }
+  function savePresets() {
+    try { localStorage.setItem('komorebi.presets', JSON.stringify(presets)); } catch (e) { toast('설정 묶음을 저장하지 못했어요'); }
+  }
+  function currentCfg() {
+    return {
+      look: S.look, strength: strengthOf(S.look), lens: S.lens, frame: S.frame, aspect: S.aspect,
+      stampOn: S.stampOn, stampColor: S.stampColor, stampFormat: S.stampFormat,
+      leak: S.leak, dust: S.dust, grain: S.grain
+    };
+  }
+  function sameCfg(a, b) { return PRESET_KEYS.every((k) => a[k] === b[k]); }
+  const FRAME_LABEL = { none: '프레임 없음', polaroid: '폴라로이드', border: '흰 테두리', film: '필름 가장자리' };
+  const STRENGTH_LABEL = { 0.5: '약하게', 1: '보통', 1.4: '진하게' };
+  const COLOR_LABEL = { orange: '주황', red: '빨강', yellow: '노랑', white: '흰색' };
+  const GRAIN_LABEL = ['그레인 없음', '그레인 약하게', '그레인 보통', '그레인 강하게'];
+  function presetSummary(c) {
+    const look = FILM.LOOKS.find((l) => l.id === c.look);
+    const lens = FILM.LENSES.find((l) => l.id === c.lens);
+    return [
+      (look ? look.name : '필름') + ' ' + (STRENGTH_LABEL[c.strength] || '보통'),
+      lens && lens.id !== 'none' ? lens.name : '렌즈 효과 없음',
+      FRAME_LABEL[c.frame] || '프레임 없음',
+      ASPECT_LABEL[c.aspect] || '3:4',
+      c.stampOn ? '날짜 ' + (COLOR_LABEL[c.stampColor] || '') : '날짜 없음',
+      GRAIN_LABEL[c.grain] || ''
+    ].filter(Boolean).join(' · ');
+  }
+  function syncPresetState() {
+    const cur = currentCfg();
+    const hit = presets.find((p) => sameCfg(p.cfg, cur));
+    $('presetState').textContent = hit ? hit.name : (presets.length ? '고르기' : '만들기');
+    return hit;
+  }
+  function renderPresets() {
+    const list = $('presetList');
+    list.textContent = '';
+    const cur = currentCfg();
+    presets.forEach((p) => {
+      const row = document.createElement('div');
+      row.className = 'preset' + (sameCfg(p.cfg, cur) ? ' on' : '');
+      const use = document.createElement('button');
+      use.className = 'use';
+      const b = document.createElement('b');
+      b.textContent = p.name;
+      const sp = document.createElement('span');
+      sp.textContent = presetSummary(p.cfg);
+      use.append(b, sp);
+      use.addEventListener('click', () => {
+        applyPreset(p);
+        closeSheet('presets');
+      });
+      const del = document.createElement('button');
+      del.className = 'del';
+      del.setAttribute('aria-label', p.name + ' 지우기');
+      del.textContent = '✕';
+      del.addEventListener('click', () => {
+        if (!confirm(`"${p.name}" 묶음을 지울까요?`)) return;
+        presets = presets.filter((x) => x !== p);
+        savePresets();
+        renderPresets();
+        syncPresetState();
+      });
+      row.append(use, del);
+      list.appendChild(row);
+    });
+    $('presetEmpty').classList.toggle('hidden', presets.length > 0);
+  }
+  function applyPreset(p) {
+    const c = p.cfg;
+    if (FILM.LOOKS.some((l) => l.id === c.look)) S.look = c.look;
+    if (typeof c.strength === 'number') S.strengths = Object.assign({}, S.strengths, { [S.look]: c.strength });
+    if (FILM.LENSES.some((l) => l.id === c.lens)) S.lens = c.lens;
+    if (FRAME_LABEL[c.frame]) S.frame = c.frame;
+    ['stampOn', 'leak', 'dust'].forEach((k) => { if (typeof c[k] === 'boolean') S[k] = c[k]; });
+    if (COLOR_LABEL[c.stampColor]) S.stampColor = c.stampColor;
+    if (['yy-mm-dd', 'mm-dd-yy', 'yyyy.mm.dd'].includes(c.stampFormat)) S.stampFormat = c.stampFormat;
+    if ([0, 1, 2, 3].includes(c.grain)) S.grain = c.grain;
+    if (ASPECTS[c.aspect] && c.aspect !== S.aspect) setAspect(c.aspect); // 하프 첫 칸, 겹쳐 찍기 정리도 함께
+    save();
+    syncUI();
+    toast(`"${p.name}" 묶음을 불러왔어요`);
+  }
+  function addPreset() {
+    const input = $('presetName');
+    const name = input.value.trim().slice(0, 16);
+    if (!name) { toast('묶음 이름을 적어 주세요'); input.focus(); return; }
+    const cfg = currentCfg();
+    const same = presets.find((p) => p.name === name);
+    if (same) {
+      if (!confirm(`"${name}" 묶음이 이미 있어요. 지금 설정으로 바꿀까요?`)) return;
+      same.cfg = cfg;
+    } else {
+      if (presets.length >= PRESET_MAX) { toast(`묶음은 ${PRESET_MAX}개까지 저장돼요. 안 쓰는 묶음을 지워 주세요`); return; }
+      presets.push({ id: Date.now().toString(36), name, cfg });
+    }
+    savePresets();
+    input.value = '';
+    input.blur();
+    renderPresets();
+    syncPresetState();
+    toast(`"${name}" 묶음을 저장했어요`);
+  }
+  $('presetSave').addEventListener('click', addPreset);
+  $('presetName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPreset(); } });
+  function openPresets() { renderPresets(); openSheet('presets'); }
+  $('openPresets').addEventListener('click', openPresets);
+  $('openPresets2').addEventListener('click', openPresets);
 
   // ---------- 촬영과 현상 ----------
   // 다시 뽑기용 원본은 이번에 켠 동안 찍은 최근 몇 장만 들고 있어요
@@ -973,7 +1107,7 @@
     try {
       const source = snapshotSource(src, w, h, z);
       const opts = {
-        look: S.look, strength: strengthOf(S.look), grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, aspect,
+        look: S.look, strength: strengthOf(S.look), grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, lens: S.lens, aspect,
         mirror, bright, stamp: stampOpts(photoDate), maxSide: 2048, frameNo: nextFrameNo(countRoll)
       };
       seed = seed || newSeed();
@@ -1671,6 +1805,7 @@
     setSeg('rdStampColor', o.stamp ? o.stamp.color : 'orange');
     $('rdStampColor').classList.toggle('disabled', !(o.stamp && o.stamp.on));
     setSeg('rdFrame', o.frame || 'none');
+    setSeg('rdLens', o.lens || 'none');
   }
   let rdTimer = 0;
   let rdUrl = null;
@@ -1716,6 +1851,7 @@
   rdSeg('rdStampOn', (v) => { rd.opts.stamp = Object.assign({}, rd.opts.stamp, { on: v === 'on' }); });
   rdSeg('rdStampColor', (v) => { rd.opts.stamp = Object.assign({}, rd.opts.stamp, { color: v }); });
   rdSeg('rdFrame', (v) => { rd.opts.frame = v; });
+  rdSeg('rdLens', (v) => { rd.opts.lens = v; });
   $('rdLeak').addEventListener('click', () => {
     if (!rd) return;
     rd.seed = newSeed();

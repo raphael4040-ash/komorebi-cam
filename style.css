@@ -446,3 +446,36 @@ a.link-btn { text-decoration: none; }
 
 /* 창이 열려 있을 때 안내는 창 위에 */
 .toast.float { position: fixed; z-index: 60; top: 16%; }
+
+/* 필름 색감 미리보기용 색 덧칠 */
+.finder .look-tint {
+  position: absolute; inset: 0; pointer-events: none;
+  mix-blend-mode: soft-light; background: transparent;
+}
+/* 렌즈 효과 미리보기 (어두워지는 가장자리만 비슷하게) */
+.finder .lens-fx { position: absolute; inset: 0; pointer-events: none; }
+.finder .lens-fx[data-lens="vignette"] { background: radial-gradient(ellipse at center, transparent 42%, rgba(0,0,0,.5) 100%); }
+.finder .lens-fx[data-lens="toy"] { background: radial-gradient(ellipse at center, transparent 30%, rgba(0,0,0,.72) 100%); }
+.finder .lens-fx[data-lens="soft"] { background: radial-gradient(ellipse at center, rgba(255,236,214,.07) 0%, rgba(255,226,200,.12) 100%); }
+
+/* 설정 묶음 */
+.sheet p.hint { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 10px; }
+.preset-new { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+.preset-new input { flex: 1; min-width: 0; }
+.preset-list { display: flex; flex-direction: column; gap: 8px; }
+.preset { display: flex; align-items: stretch; gap: 6px; }
+.preset .use {
+  flex: 1; min-width: 0; text-align: left;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--text); font-family: inherit; cursor: pointer;
+}
+.preset .use b { font-size: 14px; }
+.preset .use span { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.preset.on .use { border-color: var(--accent); background: #3a2d20; }
+.preset .del {
+  flex: none; width: 44px; border-radius: 12px;
+  border: 1px solid var(--line); background: none; color: var(--muted);
+  font-size: 16px; cursor: pointer;
+}
