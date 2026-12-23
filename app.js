@@ -63,7 +63,11 @@
     roll: 0,        // 필름 한 롤 모드: 0(끔), 24, 36
     volumeShutter: true, // 앱에서 볼륨 버튼으로 찍기
     double: false,      // 겹쳐 찍기(이중 노출)
-    lens: 'none'        // 렌즈 효과: none, vignette, soft, toy
+    lens: 'none',       // 렌즈 효과: none, vignette, soft, toy
+    photoSize: 'large', // 저장 크기: normal(긴 변 2048), large(3072), max(4096)
+    hqCapture: true,    // 폰 사진 모드로 최대 해상도 받기
+    realZoom: true,     // 카메라 움직임 권한을 받아 카메라 자체 줌 쓰기
+    ptzDenied: false    // 그 권한을 거절해서 다시 묻지 않을 때
   };
   let S;
   try {
@@ -80,6 +84,12 @@
   if (!ASPECTS[S.aspect]) S.aspect = '3:4';
   const HALF_GAP = 0.03; // 하프 프레임 두 칸 사이 틈 (칸 너비 대비)
   let halfFirst = null;   // 하프 프레임 첫 칸
+  // 저장 크기 (사진 긴 변 픽셀)
+  const SIZES = { normal: 2048, large: 3072, max: 4096 };
+  if (!SIZES[S.photoSize]) S.photoSize = 'large';
+  const maxSide = () => SIZES[S.photoSize] || 3072;
+  // 효과 넣기 전 사진은 조금 더 크게 들고 있어요 (세로로 자르면 긴 변이 줄어서)
+  const sourceCap = () => Math.round(maxSide() * 4 / 3);
   const save = () => { try { localStorage.setItem('komorebi.settings', JSON.stringify(S)); } catch (e) { /* 저장 못해도 계속 */ } };
 
   // 스탬프 날짜: 직접 고른 날짜 > 사진에 적힌 날짜 > 오늘
@@ -123,6 +133,7 @@
   // ---------- 카메라 ----------
   let stream = null;
   let track = null;
+  let imageCapture = null; // 폰 사진 모드로 찍기 (ImageCapture)
   let caps = {};          // 기기가 지원하는 기능 (zoom, torch, exposure)
   let isFront = false;
   let starting = false;
@@ -163,16 +174,31 @@
       showCamMsg('카메라를 켜는 중이에요…', false);
       stopCamera();
       const useLens = S.facing === 'environment' && S.lensId;
+      // 실제 줌: zoom을 달라고 하면 브라우저가 "카메라 사용 및 이동" 권한을 물어요
+      const askPtz = S.realZoom && !S.ptzDenied && ptzSupported();
       const want = {
         audio: false,
         video: Object.assign(
           useLens ? { deviceId: { exact: S.lensId } } : { facingMode: { ideal: S.facing } },
-          { width: { ideal: 2560 }, height: { ideal: 1920 } })
+          { width: { ideal: 2560 }, height: { ideal: 1920 } },
+          askPtz ? { zoom: true } : {})
       };
       try {
         stream = await navigator.mediaDevices.getUserMedia(want);
-      } catch (e) {
-        if (e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError' || e.name === 'NotFoundError')) {
+      } catch (e0) {
+        let e = e0;
+        // 움직임 권한만 거절한 경우: 줌 없이 한 번 더 (카메라는 허용돼 있으면 켜져요)
+        if (askPtz && e && (e.name === 'NotAllowedError' || e.name === 'OverconstrainedError' || e.name === 'TypeError')) {
+          delete want.video.zoom;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(want);
+            S.ptzDenied = true;
+            save();
+            setTimeout(() => toast('실제 줌 권한이 없어서 화면을 키우는 방식으로 확대해요. 설정 → 화질에서 다시 켤 수 있어요', 4200), 600);
+            e = null;
+          } catch (e1) { e = e1; }
+        }
+        if (!e) { /* 줌 없이 켜졌어요 */ } else if (e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError' || e.name === 'NotFoundError')) {
           // 고른 렌즈가 없어졌거나 해상도를 못 맞추면 기본 카메라로 한 번 더
           if (useLens) { S.lensId = ''; save(); }
           stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: S.facing } });
@@ -183,6 +209,8 @@
       video.srcObject = stream;
       await video.play().catch(() => {});
       track = stream.getVideoTracks()[0];
+      imageCapture = null;
+      hqFailures = 0;
       const settings = track.getSettings ? track.getSettings() : {};
       isFront = settings.facingMode ? settings.facingMode === 'user' : S.facing === 'user';
       video.dataset.mirror = isFront ? '1' : '';
@@ -208,6 +236,13 @@
     } finally {
       starting = false;
     }
+  }
+
+  function ptzSupported() {
+    try {
+      const sc = navigator.mediaDevices.getSupportedConstraints ? navigator.mediaDevices.getSupportedConstraints() : {};
+      return !!sc.zoom;
+    } catch (e) { return false; }
   }
 
   // 기기가 줌, 플래시, 밝기 조절을 지원하는지 확인
@@ -453,7 +488,8 @@
 
   $('zoomBtn').addEventListener('click', () => {
     const r = zoomRange();
-    const steps = [1, 2, 3, 5].filter((s) => s >= r.min && s <= r.max);
+    // 초광각이 있는 폰은 1보다 작은 배율(예: 0.6×)도 돼요
+    const steps = [...(r.min < 0.95 ? [Math.round(r.min * 10) / 10] : []), 1, 2, 3, 5].filter((s) => s >= r.min - 0.001 && s <= r.max);
     const next = steps.find((s) => s > zoom + 0.05);
     setZoom(next !== undefined ? next : r.min);
   });
@@ -716,6 +752,14 @@
   bindSeg('stampDateMode', 'stampDateMode');
   bindSeg('frame', 'frame');
   bindSeg('lens', 'lens');
+  bindSeg('photoSize', 'photoSize');
+  $('realZoomOn').addEventListener('change', (e) => {
+    S.realZoom = e.target.checked;
+    S.ptzDenied = false; // 다시 켜면 한 번 더 물어봐요
+    save();
+    syncUI();
+    startCamera();
+  });
   // 폴라로이드를 고르면 정사각형으로 맞춰 줘요 (나중에 바꿀 수 있어요)
   $('frame').addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -774,6 +818,7 @@
   bindSwitch('mirrorFrontOn', 'mirrorFront');
   bindSwitch('saveOriginalOn', 'saveOriginal');
   bindSwitch('volumeShutterOn', 'volumeShutter');
+  bindSwitch('hqCaptureOn', 'hqCapture');
   if (NATIVE) {
     $('volumeRow').classList.remove('hidden');
     $('autoSaveLabel').textContent = '찍을 때마다 갤러리에 자동 저장';
@@ -815,6 +860,9 @@
     setSeg('stampDateMode', S.stampDateMode);
     setSeg('frame', S.frame);
     setSeg('lens', S.lens);
+    setSeg('photoSize', S.photoSize);
+    $('hqCaptureOn').checked = S.hqCapture;
+    $('realZoomOn').checked = S.realZoom;
     syncPresetState();
     setSeg('grain', S.grain);
     setSeg('strength', strengthOf(S.look));
@@ -996,11 +1044,11 @@
   const sources = new Map(); // 앨범 id → { source, opts, seed }
   const KEEP_SOURCE = 6;
 
-  // 원본을 (줌만큼 가운데를 잘라) 긴 변 2400px로 줄여서 들고 있기
-  function snapshotSource(src, w, h, z) {
+  // 원본을 (줌만큼 가운데를 잘라) 저장 크기에 맞게 줄여서 들고 있기
+  function snapshotSource(src, w, h, z, cap) {
     z = z || 1;
     const sw = w / z, sh = h / z, sx = (w - sw) / 2, sy = (h - sh) / 2;
-    const k = Math.min(1, 2400 / Math.max(sw, sh));
+    const k = Math.min(1, (cap || sourceCap()) / Math.max(sw, sh));
     const c = document.createElement('canvas');
     c.width = Math.round(sw * k);
     c.height = Math.round(sh * k);
@@ -1108,7 +1156,7 @@
       const source = snapshotSource(src, w, h, z);
       const opts = {
         look: S.look, strength: strengthOf(S.look), grain: S.grain, leak: S.leak, dust: S.dust, frame: S.frame, lens: S.lens, aspect,
-        mirror, bright, stamp: stampOpts(photoDate), maxSide: 2048, frameNo: nextFrameNo(countRoll)
+        mirror, bright, stamp: stampOpts(photoDate), maxSide: maxSide(), frameNo: nextFrameNo(countRoll)
       };
       seed = seed || newSeed();
       const dev = await develop(source, opts, seed, when);
@@ -1183,6 +1231,122 @@
     return c;
   }
 
+  // ---------- 고화질 촬영 (폰 사진 모드) ----------
+  // 화면 영상 대신 카메라의 사진 모드로 최대 해상도 사진을 받아요.
+  // 폰마다 사진 방향, 좌우, 줌 반영이 달라서, 방금 떠 둔 화면(ref)과 가장 닮게 돌려 맞춰요.
+  let hqFailures = 0;
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  let photoCaps = null;
+  let lastTf = null; // 이 카메라에서 맞았던 사진 방향
+  async function takeHiRes(ref, z, flashOn) {
+    if (typeof window.ImageCapture !== 'function' || !track || hqFailures >= 3) return null;
+    const t = track;
+    if (!imageCapture || imageCapture.__track !== t) {
+      imageCapture = new window.ImageCapture(t);
+      imageCapture.__track = t;
+      photoCaps = null;
+      lastTf = null;
+      try { photoCaps = await withTimeout(imageCapture.getPhotoCapabilities(), 1500); } catch (e) { photoCaps = null; }
+    }
+    const settings = {};
+    const fl = photoCaps && photoCaps.fillLightMode;
+    // 플래시를 안 켰는데 폰이 알아서 터뜨리지 않도록
+    if (!flashOn && Array.isArray(fl) && fl.includes('off')) settings.fillLightMode = 'off';
+    let blob;
+    try {
+      blob = await withTimeout(imageCapture.takePhoto(settings), 6000);
+    } catch (e) {
+      hqFailures++;
+      imageCapture = null;
+      return null;
+    }
+    if (t !== track || !blob) return null;
+    let bmp;
+    try { bmp = await createImageBitmap(blob); } catch (e) { return null; }
+    const hwZoom = caps.zoom && zoom > 1.05 ? zoom / Math.max(1, caps.zoom.min) : 1;
+    const best = pickTransform(bmp, ref, z, hwZoom);
+    if (!best) { bmp.close && bmp.close(); hqFailures++; return null; }
+    hqFailures = 0;
+    // 화면에 보이던 범위와 같게 잘라요 (영상과 사진의 가로세로 비율이 다른 폰이 있어요)
+    const out = transformPhoto(bmp, best, z * best.scale, sourceCap(), ref.width / ref.height);
+    bmp.close && bmp.close();
+    return out;
+  }
+
+  // 사진을 돌리고(0/90/180/270), 필요하면 뒤집고, 가운데를 잘라 aspect(가로/세로)에 맞춰요
+  function transformPhoto(img, tf, z, cap, aspect) {
+    const iw = img.width, ih = img.height;
+    const swap = tf.rot === 90 || tf.rot === 270;
+    const rw = swap ? ih : iw, rh = swap ? iw : ih;
+    let cw = rw / z, ch = rh / z;
+    if (aspect) { if (cw / ch > aspect) cw = ch * aspect; else ch = cw / aspect; }
+    const k = Math.min(1, cap / Math.max(cw, ch));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(cw * k));
+    c.height = Math.max(1, Math.round(ch * k));
+    const x = c.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.translate(c.width / 2, c.height / 2);
+    x.scale(k, k);
+    if (tf.flip) x.scale(-1, 1);
+    x.rotate(tf.rot * Math.PI / 180);
+    x.drawImage(img, -iw / 2, -ih / 2);
+    return c;
+  }
+
+  // 작은 흑백 그림으로 바꿔 밝기 무늬를 비교해요 (평균과 대비를 맞춘 뒤의 차이)
+  function signature(c, n) {
+    const t = document.createElement('canvas');
+    t.width = n; t.height = n;
+    const x = t.getContext('2d');
+    x.drawImage(c, 0, 0, n, n);
+    const d = x.getImageData(0, 0, n, n).data;
+    const v = new Float32Array(n * n);
+    let m = 0;
+    for (let i = 0; i < v.length; i++) { v[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; m += v[i]; }
+    m /= v.length;
+    let sd = 0;
+    for (let i = 0; i < v.length; i++) { v[i] -= m; sd += v[i] * v[i]; }
+    sd = Math.sqrt(sd / v.length);
+    v.raw = sd; // 원래 대비 (벽처럼 밋밋한 장면이면 작아요)
+    for (let i = 0; i < v.length; i++) v[i] /= (sd || 1);
+    return v;
+  }
+  function pickTransform(img, ref, z, hwZoom) {
+    const N = 32;
+    const refAspect = ref.width / ref.height;
+    const a = signature(ref, N);
+    const small = transformPhoto(img, { rot: 0, flip: false }, 1, 256); // 작게 줄여 놓고 비교
+    let best = null;
+    const scales = hwZoom > 1.05 ? [1, hwZoom] : [1];
+    for (const rot of [0, 90, 180, 270]) {
+      const swap = rot === 90 || rot === 270;
+      const rAspect = swap ? small.height / small.width : small.width / small.height;
+      // 세로 화면인데 가로 사진처럼 크게 어긋나는 방향은 건너뛰어요
+      if ((rAspect > 1.05 && refAspect < 0.95) || (rAspect < 0.95 && refAspect > 1.05)) continue;
+      for (const flip of isFront ? [false, true] : [false]) {
+        for (const scale of scales) {
+          const cand = transformPhoto(small, { rot, flip }, z * scale, 256, refAspect);
+          const b = signature(cand, N);
+          let diff = 0;
+          for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
+          diff /= a.length;
+          if (!best || diff < best.diff) best = { rot, flip, scale, diff };
+        }
+      }
+    }
+    // 벽처럼 밋밋해서 비교가 안 되는 장면이면, 같은 카메라에서 맞았던 방향을 그대로 써요
+    if (a.raw < 8) {
+      if (lastTf) return Object.assign({}, lastTf);
+      if (best) return best;
+      return null;
+    }
+    // 전혀 닮지 않으면(다른 장면) 고화질 사진을 쓰지 않아요
+    if (!best || best.diff > 0.75) return null;
+    lastTf = { rot: best.rot, flip: best.flip, scale: best.scale };
+    return best;
+  }
+
   function screenFlash(on) { $('screenFlash').classList.toggle('on', on); }
 
   async function capture() {
@@ -1200,8 +1364,15 @@
         f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
       }
       if (navigator.vibrate) navigator.vibrate(25);
-      // 이 순간의 화면을 바로 떠 둬요
+      // 이 순간의 화면을 바로 떠 둬요 (고화질 사진이 안 오면 이걸 써요)
       frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
+      if (S.hqCapture) {
+        const slow = setTimeout(() => toast('고화질로 담는 중이에요…', 0), 500);
+        const hi = await takeHiRes(frame, digitalZoom(), !!useTorch).catch(() => null);
+        clearTimeout(slow);
+        hideToast();
+        if (hi) frame = hi;
+      }
     } catch (e) {
       frame = null;
     } finally {

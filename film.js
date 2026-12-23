@@ -406,7 +406,9 @@
   function applyGrain(canvas, look, grainLevel, rand) {
     if (!grainLevel) return;
     const w = canvas.width, h = canvas.height;
-    const gw = Math.max(1, Math.round(w / 1.8)), gh = Math.max(1, Math.round(h / 1.8));
+    // 사진이 커져도 입자 크기가 사진에 비해 같아 보이도록 (2048px 기준)
+    const cell = 1.8 * Math.max(1, Math.max(w, h) / 2048);
+    const gw = Math.max(1, Math.round(w / cell)), gh = Math.max(1, Math.round(h / cell));
     const g = makeCanvas(gw, gh);
     const gctx = g.getContext('2d');
     const img = gctx.createImageData(gw, gh);
