@@ -1059,6 +1059,23 @@
       sources.delete(k);
     }
   }
+  // 다시 현상용으로 남길 부분: 현상할 때와 똑같이 화면비대로 가운데를 잘라 사진 크기로 줄여요.
+  // 좌우 반전과 밝기는 현상할 때 넣으니 여기서는 그대로 둬요
+  const SRC_QUALITY = 0.85;
+  function cropForKeep(src, opts) {
+    const aspect = opts.aspect || 0.75;
+    let cw = src.width, ch = src.width / aspect;
+    if (ch > src.height) { ch = src.height; cw = src.height * aspect; }
+    const k = Math.min(1, (opts.maxSide || 2048) / Math.max(cw, ch));
+    const ow = Math.round(cw * k), oh = Math.round(ch * k);
+    if (ow === src.width && oh === src.height) return src;
+    const c = document.createElement('canvas');
+    c.width = ow; c.height = oh;
+    const x = c.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(src, (src.width - cw) / 2, (src.height - ch) / 2, cw, ch, 0, 0, ow, oh);
+    return c;
+  }
   // 긴 변이 cap보다 크면 줄인 사본, 아니면 그대로
   function fitCanvas(c, cap) {
     const k = cap / Math.max(c.width, c.height);
@@ -1192,18 +1209,21 @@
       const dev = await develop(source, opts, seed, when);
       const name = fileName(when);
       const record = { name, created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb };
-      // 나중에 색감, 스탬프, 프레임을 바꿔 다시 현상할 수 있게 효과 넣기 전 사진도 앨범에 둬요
+      // 나중에 색감, 스탬프, 프레임을 바꿔 다시 현상할 수 있게 효과 넣기 전 사진도 앨범에 둬요.
+      // 사진에 실제로 들어가는 부분만, 사진과 같은 크기로 잘라 두면 화질은 같고 용량은 절반쯤이에요
+      let keep = source;
       try {
-        record.src = await toBlob(source, 0.9);
+        keep = cropForKeep(source, opts);
+        record.src = await toBlob(keep, SRC_QUALITY);
         record.dev = { opts, seed };
-      } catch (e) { /* 없어도 사진은 남아요 */ }
+      } catch (e) { keep = source; /* 없어도 사진은 남아요 */ }
       if (withOriginal) {
         record.original = await originalBlob(source, mirror, when);
         record.originalName = name.replace(/\.jpg$/, '_original.jpg');
       }
       const rec = await Album.add(record);
       if (countRoll) useFrame();
-      keepSource(rec.id, { source, opts, seed });
+      keepSource(rec.id, { source: keep, opts, seed });
       Album.askPersist();
       if (S.autoSave) downloadRec(rec);
       setThumb(rec);
@@ -1270,20 +1290,46 @@
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
   let photoCaps = null;
   let lastTf = null; // 이 카메라에서 맞았던 사진 방향
-  async function takeHiRes(ref, z, flashOn) {
-    if (typeof window.ImageCapture !== 'function' || !track || hqFailures >= 3) return null;
+  // 카메라마다 맞았던 사진 방향을 기억해 둬요 (플래시 사진이나 밋밋한 장면에서 써요)
+  const tfKey = () => 'komorebi.tf.' + ((track && track.getSettings && track.getSettings().deviceId) || (isFront ? 'front' : 'back'));
+  function loadTf() {
+    try {
+      const v = JSON.parse(localStorage.getItem(tfKey()) || 'null');
+      if (v && [0, 90, 180, 270].includes(v.rot)) return { rot: v.rot, flip: !!v.flip, scale: 1 };
+    } catch (e) { /* 없음 */ }
+    return null;
+  }
+  function saveTf(tf) {
+    try { localStorage.setItem(tfKey(), JSON.stringify({ rot: tf.rot, flip: !!tf.flip })); } catch (e) { /* 그냥 둠 */ }
+  }
+  // 사진 모드 준비 (카메라마다 한 번). 쓸 수 없으면 false
+  async function ensureImageCapture() {
+    if (typeof window.ImageCapture !== 'function' || !track || hqFailures >= 3) return false;
     const t = track;
     if (!imageCapture || imageCapture.__track !== t) {
       imageCapture = new window.ImageCapture(t);
       imageCapture.__track = t;
       photoCaps = null;
-      lastTf = null;
+      lastTf = loadTf();
       try { photoCaps = await withTimeout(imageCapture.getPhotoCapabilities(), 1500); } catch (e) { photoCaps = null; }
     }
+    return t === track;
+  }
+  // 사진 모드에서 폰의 진짜 플래시를 터뜨릴 수 있는지
+  async function photoFlashReady() {
+    if (!(await ensureImageCapture())) return false;
+    const fl = photoCaps && photoCaps.fillLightMode;
+    return Array.isArray(fl) && fl.includes('flash');
+  }
+  // flash: 'flash'(진짜 플래시), 'torch'(손전등이 이미 켜져 있음), 'off'
+  async function takeHiRes(ref, z, flash) {
+    if (!(await ensureImageCapture())) return null;
+    const t = track;
     const settings = {};
     const fl = photoCaps && photoCaps.fillLightMode;
+    if (flash === 'flash') settings.fillLightMode = 'flash';
     // 플래시를 안 켰는데 폰이 알아서 터뜨리지 않도록
-    if (!flashOn && Array.isArray(fl) && fl.includes('off')) settings.fillLightMode = 'off';
+    else if (flash === 'off' && Array.isArray(fl) && fl.includes('off')) settings.fillLightMode = 'off';
     let blob;
     try {
       blob = await withTimeout(imageCapture.takePhoto(settings), 6000);
@@ -1296,7 +1342,8 @@
     let bmp;
     try { bmp = await decodeCapped(blob, sourceCap()); } catch (e) { return null; }
     const hwZoom = caps.zoom && zoom > 1.05 ? zoom / Math.max(1, caps.zoom.min) : 1;
-    const best = pickTransform(bmp, ref, z, hwZoom);
+    // 플래시를 터뜨린 사진은 화면(플래시 없음)과 밝기 무늬가 달라서 덜 엄격하게 맞춰요
+    const best = pickTransform(bmp, ref, z, hwZoom, flash === 'flash');
     if (!best) { bmp.close && bmp.close(); hqFailures++; return null; }
     hqFailures = 0;
     // 화면에 보이던 범위와 같게 잘라요 (영상과 사진의 가로세로 비율이 다른 폰이 있어요)
@@ -1373,18 +1420,22 @@
     for (let i = 0; i < v.length; i++) v[i] /= (sd || 1);
     return v;
   }
-  function pickTransform(img, ref, z, hwZoom) {
+  function pickTransform(img, ref, z, hwZoom, lit) {
     const N = 32;
     const refAspect = ref.width / ref.height;
     const a = signature(ref, N);
     const small = transformPhoto(img, { rot: 0, flip: false }, 1, 256); // 작게 줄여 놓고 비교
     let best = null;
     const scales = hwZoom > 1.05 ? [1, hwZoom] : [1];
-    for (const rot of [0, 90, 180, 270]) {
+    // 세로 화면인데 가로 사진처럼 크게 어긋나는 방향은 건너뛰어요
+    const fits = (rot) => {
       const swap = rot === 90 || rot === 270;
       const rAspect = swap ? small.height / small.width : small.width / small.height;
-      // 세로 화면인데 가로 사진처럼 크게 어긋나는 방향은 건너뛰어요
-      if ((rAspect > 1.05 && refAspect < 0.95) || (rAspect < 0.95 && refAspect > 1.05)) continue;
+      return !((rAspect > 1.05 && refAspect < 0.95) || (rAspect < 0.95 && refAspect > 1.05));
+    };
+    const known = lastTf && fits(lastTf.rot) ? Object.assign({}, lastTf) : null;
+    for (const rot of [0, 90, 180, 270]) {
+      if (!fits(rot)) continue;
       for (const flip of isFront ? [false, true] : [false]) {
         for (const scale of scales) {
           const cand = transformPhoto(small, { rot, flip }, z * scale, 256, refAspect);
@@ -1398,13 +1449,19 @@
     }
     // 벽처럼 밋밋해서 비교가 안 되는 장면이면, 같은 카메라에서 맞았던 방향을 그대로 써요
     if (a.raw < 8) {
-      if (lastTf) return Object.assign({}, lastTf);
+      if (known) return known;
       if (best) return best;
       return null;
     }
     // 전혀 닮지 않으면(다른 장면) 고화질 사진을 쓰지 않아요
-    if (!best || best.diff > 0.75) return null;
+    if (!best) return null;
+    if (best.diff > 0.75) {
+      // 플래시 사진: 앞에서 맞았던 방향이 있으면 그걸, 없으면 그나마 가장 닮은 방향을 써요
+      if (lit) return known || (best.diff < 1.1 ? best : null);
+      return null; // 전혀 닮지 않으면(다른 장면) 고화질 사진을 쓰지 않아요
+    }
     lastTf = { rot: best.rot, flip: best.flip, scale: best.scale };
+    saveTf(lastTf);
     return best;
   }
 
@@ -1413,7 +1470,13 @@
   async function capture() {
     if (busy || !stream || !video.videoWidth) return;
     busy = true;
-    const useTorch = S.flash && caps.torch;
+    const wantLight = S.flash && caps.torch;
+    // 고화질 촬영이면 손전등 대신 폰의 진짜 플래시를 터뜨려요 (안 되는 폰은 예전처럼 손전등)
+    let realFlash = false;
+    if (wantLight && S.hqCapture && !isFront) {
+      try { realFlash = await photoFlashReady(); } catch (e) { realFlash = false; }
+    }
+    let useTorch = wantLight && !realFlash;
     const useScreen = S.flash && !caps.torch && isFront;
     let frame = null;
     try {
@@ -1429,10 +1492,17 @@
       frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
       if (S.hqCapture) {
         const slow = setTimeout(() => toast('고화질로 담는 중이에요…', 0), 500);
-        const hi = await takeHiRes(frame, digitalZoom(), !!useTorch).catch(() => null);
+        const hi = await takeHiRes(frame, digitalZoom(), realFlash ? 'flash' : useTorch ? 'torch' : 'off').catch(() => null);
         clearTimeout(slow);
         hideToast();
         if (hi) frame = hi;
+        else if (realFlash && stream) {
+          // 진짜 플래시 사진이 안 오면 손전등을 켜고 화면에서 떠요
+          useTorch = true;
+          await applyTrack({ torch: true });
+          await sleep(450);
+          frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
+        }
       }
     } catch (e) {
       frame = null;
@@ -2100,7 +2170,7 @@
       const record = {
         name: rec.name.replace(/(_re\d*)?\.jpg$/, '') + '_re.jpg',
         created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb,
-        src: rec.src || await toBlob(entry.source, 0.9), dev: { opts, seed }
+        src: rec.src || await toBlob(cropForKeep(entry.source, opts), SRC_QUALITY), dev: { opts, seed }
       };
       const added = await Album.add(record);
       keepSource(added.id, { source: entry.source, opts, seed });
