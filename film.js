@@ -192,6 +192,8 @@
     if (bright && Math.abs(bright - 1) > 0.001) ctx.filter = `brightness(${bright})`;
     ctx.drawImage(src, sx, sy, cw, ch, 0, 0, out.width, out.height);
     ctx.filter = 'none';
+    // 뒤집기를 풀어 둬요. 안 그러면 뒤에 그리는 날짜 스탬프와 빛샘까지 거울처럼 뒤집혀요
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     return out;
   }
 

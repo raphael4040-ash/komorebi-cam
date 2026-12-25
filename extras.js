@@ -6,8 +6,8 @@
   // 기록 한 개 = { id, name, created, date, blob, thumb }
   const Album = (() => {
     let dbp = null;
-    let failed = false;
-    const mem = []; // IndexedDB를 못 쓰는 환경(시크릿 창 등)에서는 메모리에만
+    let failed = false; // 앨범을 아예 열 수 없을 때만 (한 장을 못 넣은 것과는 달라요)
+    const mem = []; // IndexedDB를 못 쓰는 환경(시크릿 창 등)이나 자리가 모자랄 때는 메모리에만
     let memId = 1;
 
     function open() {
@@ -19,7 +19,12 @@
             const st = r.result.createObjectStore('photos', { keyPath: 'id', autoIncrement: true });
             st.createIndex('created', 'created');
           };
-          r.onsuccess = () => res(r.result);
+          r.onsuccess = () => {
+            const db = r.result;
+            db.onclose = () => { dbp = null; }; // 폰이 연결을 끊으면 다음에 다시 열어요
+            db.onversionchange = () => { db.close(); dbp = null; };
+            res(db);
+          };
           r.onerror = () => rej(r.error);
           r.onblocked = () => rej(new Error('blocked'));
         });
@@ -28,23 +33,30 @@
       return dbp;
     }
 
-    function tx(mode, fn) {
-      return open().then((db) => new Promise((res, rej) => {
-        const t = db.transaction('photos', mode);
+    async function tx(mode, fn) {
+      let t;
+      try { t = (await open()).transaction('photos', mode); }
+      catch (e) {
+        if (failed) throw e;
+        dbp = null; // 연결이 끊겨 있었으면 한 번 다시 열어요
+        t = (await open()).transaction('photos', mode);
+      }
+      return new Promise((res, rej) => {
         const req = fn(t.objectStore('photos'));
         let out;
         if (req) req.onsuccess = () => { out = req.result; };
         t.oncomplete = () => res(out);
         t.onerror = () => rej(t.error);
         t.onabort = () => rej(t.error || new Error('abort'));
-      }));
+      });
     }
 
     async function add(rec) {
       if (!failed) {
         try { rec.id = await tx('readwrite', (st) => st.add(rec)); return rec; }
-        catch (e) { failed = true; }
+        catch (e) { /* 자리가 모자라는 등: 이 사진만 메모리에 두고, 앨범의 다른 사진은 그대로 보여요 */ }
       }
+      rec.unsaved = true;
       rec.id = 'm' + (memId++);
       mem.push(rec);
       return rec;
@@ -70,7 +82,7 @@
       let rows = [];
       if (!failed) {
         try { rows = (await tx('readonly', (st) => st.getAll())) || []; }
-        catch (e) { failed = true; }
+        catch (e) { rows = []; }
       }
       rows = rows.concat(mem);
       rows.sort((a, b) => b.created - a.created);
@@ -87,7 +99,7 @@
             req.onsuccess = () => { const c = req.result; if (c) row = c.value; };
             return null;
           }) || row;
-        } catch (e) { failed = true; }
+        } catch (e) { row = null; }
       }
       const m = mem.reduce((a, b) => (!a || b.created > a.created ? b : a), null);
       if (m && (!row || m.created > row.created)) return m;
@@ -103,7 +115,7 @@
       } catch (e) { /* 없으면 그냥 둠 */ }
     }
 
-    return { add, put, remove, list, latest, askPersist, isMemoryOnly: () => failed };
+    return { add, put, remove, list, latest, askPersist, isMemoryOnly: () => failed, unsavedCount: () => mem.length };
   })();
 
   // ---------- 소리: 셔터, 필름 감기, 타이머 ----------

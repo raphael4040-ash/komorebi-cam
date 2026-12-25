@@ -159,9 +159,13 @@
     video.srcObject = null;
   }
 
+  // 켜는 중에 앞뒤나 렌즈를 또 바꾸면, 다 켜진 뒤 마지막에 고른 카메라로 다시 켜요
+  const camKey = () => [S.facing, S.lensId, S.realZoom].join('|');
+  let startedKey = '';
   async function startCamera() {
     if (starting) return;
     starting = true;
+    startedKey = camKey();
     try {
       if (!window.isSecureContext) {
         showCamMsg('카메라는 https 주소에서만 켜져요.\n아래 버튼으로 사진을 찍어 불러올 수는 있어요.', false);
@@ -203,15 +207,19 @@
         }
         if (!e) { /* 줌 없이 켜졌어요 */ } else if (e && (e.name === 'OverconstrainedError' || e.name === 'NotReadableError' || e.name === 'NotFoundError')) {
           // 고른 렌즈가 없어졌거나 해상도를 못 맞추면 기본 카메라로 한 번 더
-          if (useLens) { S.lensId = ''; save(); }
+          if (useLens && S.lensId === want.video.deviceId.exact) { S.lensId = ''; startedKey = camKey(); save(); }
           stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: S.facing } });
         } else {
           throw e;
         }
       }
+      // 켜는 사이에 앱을 나갔으면 카메라를 켜 둔 채로 두지 않아요 (돌아오면 다시 켜요)
+      if (document.hidden) { stopCamera(); return; }
       video.srcObject = stream;
       await video.play().catch(() => {});
+      if (!stream || document.hidden) { stopCamera(); return; }
       track = stream.getVideoTracks()[0];
+      watchEnded(track);
       imageCapture = null;
       hqFailures = 0;
       const settings = track.getSettings ? track.getSettings() : {};
@@ -238,7 +246,19 @@
       syncTools();
     } finally {
       starting = false;
+      if (camKey() !== startedKey && !document.hidden) startCamera();
     }
+  }
+
+  // 다른 앱이나 전화가 카메라를 가져가면 화면이 멈춘 채로 있지 않고 다시 켜는 버튼을 보여 줘요
+  function watchEnded(t) {
+    t.addEventListener('ended', () => {
+      if (t !== track) return;
+      stopCamera();
+      syncTools();
+      applyPreview();
+      showCamMsg('카메라가 꺼졌어요.\n다른 앱이 카메라를 쓰고 있다면 닫고 "카메라 다시 켜기"를 눌러 주세요.', true);
+    });
   }
 
   function ptzSupported() {
@@ -570,7 +590,9 @@
   }
   evSlider.addEventListener('input', (e) => setEv(e.target.value));
   $('evReset').addEventListener('click', () => { evSlider.value = 0; setEv(0); });
-  $('evBtn').addEventListener('click', () => { $('evBar').classList.toggle('hidden'); showEv(); });
+  // 위쪽 버튼이 두 줄이 되면 밝기 막대가 버튼을 가리지 않게 그 아래로 내려요
+  function placeEvBar() { $('evBar').style.top = ($('tools').offsetHeight + 16) + 'px'; }
+  $('evBtn').addEventListener('click', () => { $('evBar').classList.toggle('hidden'); placeEvBar(); showEv(); });
 
   // ---------- 플래시, 타이머 ----------
   const flashAvailable = () => !!stream && (caps.torch || isFront); // 앞 카메라는 화면을 밝혀서
@@ -598,6 +620,7 @@
     $('lensBtn').classList.toggle('hidden', !live || isFront || lenses.length < 2);
     if (lenses.length > 1) $('lensBtn').textContent = lensLabel();
     $('grid').classList.toggle('hidden', !live || !S.grid);
+    placeEvBar();
     updateLevel();
     setZoom(zoom);
   }
@@ -719,14 +742,14 @@
     updateDxBadge();
     const r = ASPECTS[S.aspect] || 0.75;
     finder.style.aspectRatio = String(r);
-    finder.style.width = `min(100%, calc((100dvh - 290px) * ${r.toFixed(4)}))`;
+    finder.style.width = `min(100%, calc((100dvh - 290px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) * ${r.toFixed(4)}))`;
     startGrain();
     updateHalfBadge();
     applyVideoTransform();
     // 칸 크기가 바뀐 다음 다시 그리기
     requestAnimationFrame(() => requestAnimationFrame(drawOverlay));
   }
-  window.addEventListener('resize', () => requestAnimationFrame(drawOverlay));
+  window.addEventListener('resize', () => requestAnimationFrame(() => { placeEvBar(); drawOverlay(); }));
 
   // ---------- 필름 고르기 ----------
   const films = $('films');
@@ -892,7 +915,7 @@
     if (!NATIVE || typeof NATIVE.setVolumeShutter !== 'function') return;
     try { NATIVE.setVolumeShutter(!!S.volumeShutter && sheetStack.length === 0); } catch (e) { /* 그냥 둠 */ }
   }
-  window.komorebiNativeShutter = () => { if (!sheetStack.length && stream) shutter.click(); };
+  window.komorebiNativeShutter = () => { if (!sheetStack.length && stream) { skipClick = false; shutter.click(); } };
   function hideSheet(id) {
     $(id).classList.add('hidden');
     setTimeout(syncVolumeKeys, 0);
@@ -907,9 +930,11 @@
     syncVolumeKeys();
     try { history.pushState({ komorebiSheet: id }, ''); } catch (e) { /* 안 되면 그냥 둠 */ }
   }
+  let closingTimer = 0; // 뒤로 가기가 처리되는 동안 ✕를 또 누르면 창이 두 개 닫히지 않게
   function closeSheet(id) {
-    if ($(id).classList.contains('hidden')) return;
+    if ($(id).classList.contains('hidden') || closingTimer) return;
     if (sheetStack[sheetStack.length - 1] === id && history.state && history.state.komorebiSheet === id) {
+      closingTimer = setTimeout(() => { closingTimer = 0; }, 800);
       history.back(); // popstate에서 닫혀요
       return;
     }
@@ -918,6 +943,8 @@
     hideSheet(id);
   }
   window.addEventListener('popstate', () => {
+    clearTimeout(closingTimer);
+    closingTimer = 0;
     const id = sheetStack.pop();
     if (id) hideSheet(id);
   });
@@ -1179,6 +1206,7 @@
   }
 
   let busy = false;
+  const UNSAVED_TEXT = '앨범에 자리가 없어서 이 사진은 앱을 닫으면 사라져요. 지금 저장해 두고, 앨범에서 안 쓰는 사진을 지워 주세요';
   // photoDate: 사진이 찍힌 때 (카메라는 지금, 불러온 사진은 그 사진의 날짜)
   // 효과를 입히기 전 원본 (앞 카메라는 화면에 보이던 대로 좌우를 뒤집어요)
   async function originalBlob(source, mirror, when) {
@@ -1226,6 +1254,7 @@
       keepSource(rec.id, { source: keep, opts, seed });
       Album.askPersist();
       if (S.autoSave) downloadRec(rec);
+      if (rec.unsaved && !Album.isMemoryOnly()) toast(UNSAVED_TEXT, 6000);
       setThumb(rec);
       thumb.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 260, easing: 'ease-out' });
       return rec;
@@ -1295,7 +1324,7 @@
   function loadTf() {
     try {
       const v = JSON.parse(localStorage.getItem(tfKey()) || 'null');
-      if (v && [0, 90, 180, 270].includes(v.rot)) return { rot: v.rot, flip: !!v.flip, scale: 1 };
+      if (v && [0, 90, 180, 270].includes(v.rot)) return { rot: v.rot, flip: !!v.flip };
     } catch (e) { /* 없음 */ }
     return null;
   }
@@ -1340,7 +1369,8 @@
     }
     if (t !== track || !blob) return null;
     let bmp;
-    try { bmp = await decodeCapped(blob, sourceCap()); } catch (e) { return null; }
+    // 화면을 키워서 확대한 만큼은 더 크게 풀어야 잘라 낸 부분이 흐려지지 않아요 (메모리를 생각해 4608까지만)
+    try { bmp = await decodeCapped(blob, Math.max(sourceCap(), Math.min(4608, sourceCap() * z))); } catch (e) { return null; }
     const hwZoom = caps.zoom && zoom > 1.05 ? zoom / Math.max(1, caps.zoom.min) : 1;
     // 플래시를 터뜨린 사진은 화면(플래시 없음)과 밝기 무늬가 달라서 덜 엄격하게 맞춰요
     const best = pickTransform(bmp, ref, z, hwZoom, flash === 'flash');
@@ -1433,7 +1463,10 @@
       const rAspect = swap ? small.height / small.width : small.width / small.height;
       return !((rAspect > 1.05 && refAspect < 0.95) || (rAspect < 0.95 && refAspect > 1.05));
     };
-    const known = lastTf && fits(lastTf.rot) ? Object.assign({}, lastTf) : null;
+    // 지난번에 맞았던 방향. 처음이면 받은 그대로(0도)를 먼저 믿어요 (사진이 이미 세로로 서 있을 때만)
+    const known = lastTf && fits(lastTf.rot) ? { rot: lastTf.rot, flip: lastTf.flip, scale: lastTf.scaled ? hwZoom : 1 } : null;
+    const prefer = known || (fits(0) ? { rot: 0, flip: false, scale: 1 } : null);
+    let preferred = null;
     for (const rot of [0, 90, 180, 270]) {
       if (!fits(rot)) continue;
       for (const flip of isFront ? [false, true] : [false]) {
@@ -1443,24 +1476,24 @@
           let diff = 0;
           for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
           diff /= a.length;
-          if (!best || diff < best.diff) best = { rot, flip, scale, diff };
+          const c = { rot, flip, scale, diff };
+          if (!best || diff < best.diff) best = c;
+          if (prefer && rot === prefer.rot && flip === prefer.flip && (!preferred || diff < preferred.diff)) preferred = c;
         }
       }
     }
+    // 위아래가 비슷한 장면에서 근소한 차이로 거꾸로 돌리지 않도록, 비슷하면 믿는 방향을 골라요
+    if (preferred && preferred.diff - best.diff < 0.05) best = preferred;
     // 벽처럼 밋밋해서 비교가 안 되는 장면이면, 같은 카메라에서 맞았던 방향을 그대로 써요
-    if (a.raw < 8) {
-      if (known) return known;
-      if (best) return best;
-      return null;
-    }
+    if (a.raw < 8) return prefer || best;
     // 전혀 닮지 않으면(다른 장면) 고화질 사진을 쓰지 않아요
     if (!best) return null;
     if (best.diff > 0.75) {
       // 플래시 사진: 앞에서 맞았던 방향이 있으면 그걸, 없으면 그나마 가장 닮은 방향을 써요
-      if (lit) return known || (best.diff < 1.1 ? best : null);
+      if (lit) return prefer || (best.diff < 1.1 ? best : null);
       return null; // 전혀 닮지 않으면(다른 장면) 고화질 사진을 쓰지 않아요
     }
-    lastTf = { rot: best.rot, flip: best.flip, scale: best.scale };
+    lastTf = { rot: best.rot, flip: best.flip, scaled: best.scale > 1.05 };
     saveTf(lastTf);
     return best;
   }
@@ -1709,6 +1742,7 @@
     shutter.classList.add('counting');
     const grab = () => {
       if (!burst) return;
+      if (!stream || !video.videoWidth) { stopBurst(); return; } // 찍는 중에 카메라가 꺼졌어요
       if (burst.shots.length >= Math.min(BURST_MAX, rollLeft())) { stopBurst(); return; }
       if (S.sound) Sound.shutter();
       const f = $('flash');
@@ -1745,7 +1779,9 @@
     }
     burstBusy = false;
     hideToast();
-    if (last) toast(`${b.shots.length}장을 찍었어요`);
+    skipClick = false; // 최대 장수까지 찍으면 손을 뗄 때 누름이 안 와서, 다음 한 번이 무시되지 않게
+    if (last && last.unsaved && !Album.isMemoryOnly()) toast(UNSAVED_TEXT, 6000);
+    else if (last) toast(`${b.shots.length}장을 찍었어요`);
     syncUI();
   }
 
@@ -1821,7 +1857,9 @@
     const grid = $('albumGrid');
     $('albumEmpty').classList.toggle('hidden', rows.length > 0);
     $('albumCount').textContent = rows.length ? rows.length + '장' : '';
-    $('albumMemNote').classList.toggle('hidden', !Album.isMemoryOnly());
+    const lost = Album.unsavedCount();
+    $('albumMemNote').classList.toggle('hidden', !Album.isMemoryOnly() && !lost);
+    if (!Album.isMemoryOnly() && lost) $('albumMemNote').textContent = `자리가 없어서 보관하지 못한 사진이 ${lost}장 있어요. 앱을 닫으면 사라지니 저장해 두고, 안 쓰는 사진을 지워 주세요.`;
     // 지워진 사진은 고른 목록에서도 빼요
     const ids = new Set(rows.map((r) => r.id));
     [...selected].forEach((id) => { if (!ids.has(id)) selected.delete(id); });
@@ -1841,6 +1879,7 @@
       let t = 0;
       const cancel = () => clearTimeout(t);
       b.addEventListener('pointerdown', () => {
+        cellHeld = false; // 꾹 누른 뒤 누름 신호가 안 오는 폰에서 다음 누름이 무시되지 않게
         cancel();
         if (selMode) return;
         t = setTimeout(() => {
@@ -2181,7 +2220,8 @@
       closeSheet('redev');
       viewList.unshift(added);
       showAt(0);
-      toast('새 사진으로 저장했어요. 원래 사진도 앨범에 그대로 있어요');
+      if (added.unsaved && !Album.isMemoryOnly()) toast(UNSAVED_TEXT, 6000);
+      else toast('새 사진으로 저장했어요. 원래 사진도 앨범에 그대로 있어요');
     } catch (e) {
       alert('다시 현상하지 못했어요.');
     } finally {
