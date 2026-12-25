@@ -6,6 +6,8 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const { Album, Sound, readPhotoDate, withPhotoDate } = window.EXTRAS;
+  // 업데이트 직후 예전 extras.js가 잠깐 섞여도 앱은 열리게
+  const HalfKeep = window.EXTRAS.HalfKeep || { save() {}, clear() {}, load: async () => null };
 
   const video = $('video');
   const overlay = $('overlay');
@@ -83,7 +85,13 @@
   const ASPECT_LABEL = { '3:4': '3:4', '1:1': '1:1', '3:2': '3:2', 'half': '하프' };
   if (!ASPECTS[S.aspect]) S.aspect = '3:4';
   const HALF_GAP = 0.03; // 하프 프레임 두 칸 사이 틈 (칸 너비 대비)
-  let halfFirst = null;   // 하프 프레임 첫 칸
+  let halfFirst = null;   // 하프 프레임 첫 칸 { panel, bright }
+  // 첫 칸은 카메라를 바꾸거나 앱을 껐다 켜도 남도록 기기에도 적어 둬요
+  function setHalf(v) {
+    halfFirst = v;
+    if (!v) { HalfKeep.clear(); return; }
+    HalfKeep.save(() => new Promise((res) => v.panel.toBlob(res, 'image/jpeg', 0.95)), v.bright);
+  }
   // 저장 크기 (사진 긴 변 픽셀)
   const SIZES = { normal: 2048, large: 3072, max: 4096 };
   if (!SIZES[S.photoSize]) S.photoSize = 'large';
@@ -149,7 +157,6 @@
 
   function stopCamera() {
     cancelCountdown();
-    halfFirst = null; // 카메라가 바뀌면 하프 프레임 첫 칸은 버려요
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null;
     releaseAwake();
@@ -801,7 +808,7 @@
   });
   function setAspect(v) {
     if (!ASPECTS[v]) return;
-    if (v !== S.aspect) halfFirst = null;
+    if (v !== S.aspect && halfFirst) setHalf(null);
     if (v === 'half') clearDx(); // 하프 프레임에서는 겹쳐 찍기를 쓰지 않아요
     S.aspect = v;
     save();
@@ -809,7 +816,7 @@
   }
   $('halfBadge').addEventListener('click', () => {
     if (!halfFirst) return;
-    if (confirm('하프 프레임 첫 칸을 지우고 다시 찍을까요?')) { halfFirst = null; syncUI(); }
+    if (confirm('하프 프레임 첫 칸을 지우고 다시 찍을까요?')) { setHalf(null); syncUI(); }
   });
   bindSeg('grain', 'grain', Number);
   $('strength').addEventListener('click', (e) => {
@@ -1293,6 +1300,16 @@
     return c;
   }
 
+  function brighten(src, b) {
+    if (Math.abs(b - 1) < 0.001) return src;
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    const x = c.getContext('2d');
+    x.filter = `brightness(${b})`;
+    x.drawImage(src, 0, 0);
+    return c;
+  }
+
   // 하프 프레임 두 칸을 나란히 붙이기
   function composeHalf(a, b, cap) {
     let H = Math.min(a.height, b.height);
@@ -1572,15 +1589,21 @@
       const panel = cropPanel(frame, ASPECTS.half, shot.mirrorShown && S.mirrorFront);
       if (!halfFirst) {
         // 첫 칸은 들고 있다가 두 번째 칸을 찍으면 한 장으로 합쳐요
-        halfFirst = { panel };
+        setHalf({ panel: fitCanvas(panel, sourceCap()), bright: shot.bright });
         syncUI();
         return;
       }
-      const both = composeHalf(halfFirst.panel, panel, sourceCap());
+      const first = halfFirst;
+      // 카메라를 바꾸면 밝기가 0으로 돌아가요. 두 칸의 밝기가 다르면 칸마다 따로 넣어요
+      const same = Math.abs(first.bright - shot.bright) < 0.001;
+      const both = same ? composeHalf(first.panel, panel, sourceCap())
+        : composeHalf(brighten(first.panel, first.bright), brighten(panel, shot.bright), sourceCap());
       halfFirst = null;
       rec = await takeFrom(both, both.width, both.height, {
-        mirror: false, bright: shot.bright, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal, countRoll: true
+        mirror: false, bright: same ? shot.bright : 1, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal, countRoll: true
       });
+      if (rec) HalfKeep.clear();
+      else halfFirst = first; // 사진을 못 만들었으면 첫 칸은 남겨 둬요
     } else {
       rec = await developShot(shot, seed);
     }
@@ -1809,6 +1832,12 @@
     else capture();
   });
 
+  // 가로 사진은 세로로 자르지 않고, 고른 화면비를 눕혀서 가로로 남겨요 (세로 3:4면 가로 4:3)
+  function importAspect(w, h) {
+    const r = S.aspect === 'half' ? 0.75 : ASPECTS[S.aspect];
+    return w > h && r < 1 ? 1 / r : r;
+  }
+
   // fromAlbum: 앨범에서 고른 사진이면 그 사진에 적힌 날짜를 써요
   async function fromFile(file, fromAlbum) {
     if (!file) return;
@@ -1824,7 +1853,7 @@
       await img.decode();
       const rec = await takeFrom(img, img.naturalWidth, img.naturalHeight, {
         photoDate,
-        aspect: S.aspect === 'half' ? 0.75 : ASPECTS[S.aspect],
+        aspect: importAspect(img.naturalWidth, img.naturalHeight),
         withOriginal: S.saveOriginal && !fromAlbum // 앨범 사진은 원본이 이미 휴대폰에 있어요
       });
       if (rec) openViewer([rec], 0);
@@ -2274,6 +2303,15 @@
   $('captureInput').setAttribute('capture', S.facing === 'user' ? 'user' : 'environment');
   syncUI();
   Album.latest().then(setThumb).catch(() => {});
+  // 지난번에 찍다 만 하프 첫 칸이 있으면 이어서 찍을 수 있게 돌려놔요
+  if (S.aspect === 'half') {
+    HalfKeep.load().then((v) => {
+      if (!v || halfFirst || S.aspect !== 'half') return;
+      halfFirst = v;
+      syncUI();
+      toast('지난번에 찍은 하프 첫 칸이 남아 있어요. 한 번 더 찍으면 이어져요', 3600);
+    }).catch(() => {});
+  }
   startCamera();
 
   if ('serviceWorker' in navigator && window.isSecureContext) {

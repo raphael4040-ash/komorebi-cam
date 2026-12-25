@@ -118,6 +118,54 @@
     return { add, put, remove, list, latest, askPersist, isMemoryOnly: () => failed, unsavedCount: () => mem.length };
   })();
 
+  // ---------- 하프 프레임 첫 칸 보관 ----------
+  // 앨범과 섞이지 않게 따로 둬요. 저장이 안 되는 환경이면 조용히 메모리에만 남아요
+  const HalfKeep = (() => {
+    let queue = Promise.resolve(); // 저장과 지우기가 뒤바뀌지 않게 차례대로
+    let turn = 0;
+    function run(mode, fn) {
+      return new Promise((res, rej) => {
+        if (!global.indexedDB) { rej(new Error('no idb')); return; }
+        const r = indexedDB.open('komorebi-half', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('half');
+        r.onerror = () => rej(r.error);
+        r.onsuccess = () => {
+          const db = r.result;
+          let req = null;
+          const t = db.transaction('half', mode);
+          req = fn(t.objectStore('half'));
+          t.oncomplete = () => { db.close(); res(req.result); };
+          t.onabort = () => { db.close(); rej(t.error || new Error('abort')); };
+        };
+      });
+    }
+    function save(makeBlob, bright) {
+      const mine = ++turn;
+      queue = queue.then(async () => {
+        const blob = await makeBlob();
+        if (!blob || mine !== turn) return;
+        await run('readwrite', (st) => st.put({ blob, bright }, 'first'));
+      }).catch(() => {});
+      return queue;
+    }
+    function clear() {
+      turn++;
+      queue = queue.then(() => run('readwrite', (st) => st.delete('first'))).catch(() => {});
+      return queue;
+    }
+    async function load() {
+      const v = await run('readonly', (st) => st.get('first'));
+      if (!v || !v.blob) return null;
+      const bmp = await createImageBitmap(v.blob);
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      bmp.close && bmp.close();
+      return { panel: c, bright: Number(v.bright) || 1 };
+    }
+    return { save, clear, load };
+  })();
+
   // ---------- 소리: 셔터, 필름 감기, 타이머 ----------
   const Sound = (() => {
     let ac = null;
@@ -323,5 +371,5 @@
     }
   }
 
-  global.EXTRAS = { Album, Sound, readPhotoDate, withPhotoDate, exifStamp };
+  global.EXTRAS = { Album, HalfKeep, Sound, readPhotoDate, withPhotoDate, exifStamp };
 })(window);

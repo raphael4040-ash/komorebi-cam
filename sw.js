@@ -1,6 +1,6 @@
 /* こもれび カメラ — 오프라인용 서비스 워커
  * 새 버전이 있으면 네트워크에서 받고, 안 되면 저장해 둔 걸로 열어요. */
-const CACHE = 'komorebi-v15';
+const CACHE = 'komorebi-v16';
 const SHELL = ['./', 'index.html', 'style.css', 'film.js', 'extras.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png'];
 
