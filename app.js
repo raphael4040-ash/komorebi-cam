@@ -200,7 +200,7 @@
   async function shootNative(flash) {
     if (nat.shot) return null;
     const ev = await new Promise((resolve) => {
-      const t = setTimeout(() => { if (nat.shot) { nat.shot = null; resolve({ type: 'photoError' }); } }, 15000);
+      const t = setTimeout(() => { if (nat.shot) { nat.shot = null; resolve({ type: 'photoError' }); } }, 30000); // 어두운 곳에서 플래시까지 쓰면 몇 초 걸려요
       nat.shot = (e) => { clearTimeout(t); resolve(e); };
       NATIVE.camShoot(!!flash);
     });

@@ -22,7 +22,7 @@ jobs:
           tail -30 build.log > out/build.txt; ls -la android/app/build/outputs/apk/*/ >> out/build.txt
       - name: Emulator
         if: success()
-        run: timeout 720 bash citest/run.sh
+        run: timeout 900 bash citest/run.sh
       - name: Save results
         if: always()
         run: |

@@ -56,7 +56,9 @@ final class NativeCamera implements LifecycleOwner {
     }
 
     private final Activity activity;
-    private final PreviewView view;
+    private final FrameLayout root;
+    private PreviewView view;
+    private float[] colors = null;
     private final Events events;
     private final LifecycleRegistry lifecycle = new LifecycleRegistry(this);
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -73,16 +75,32 @@ final class NativeCamera implements LifecycleOwner {
 
     NativeCamera(Activity activity, FrameLayout root, Events events) {
         this.activity = activity;
+        this.root = root;
         this.events = events;
+        newView();
+        lifecycle.setCurrentState(Lifecycle.State.CREATED);
+        File[] old = shotDir().listFiles();
+        if (old != null) for (File f : old) f.delete();
+    }
+
+    /**
+     * 켤 때마다 미리보기를 새로 만들어요. 쓰던 것을 다시 쓰면 지난번의 "화면이 나오는 중" 상태가 남아 있어서,
+     * 아직 까만 화면인데 켜졌다고 알리게 돼요.
+     */
+    private void newView() {
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(1, 1);
+        if (view != null) {
+            p = (FrameLayout.LayoutParams) view.getLayoutParams();
+            view.getPreviewStreamState().removeObservers(this);
+            root.removeView(view);
+        }
         view = new PreviewView(activity);
         // 웹 화면 뒤에 깔고 색감 필터를 입히려면 TextureView 방식이어야 해요
         view.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         view.setScaleType(PreviewView.ScaleType.FILL_CENTER);
         view.setVisibility(View.INVISIBLE);
-        root.addView(view, 0, new FrameLayout.LayoutParams(1, 1));
-        lifecycle.setCurrentState(Lifecycle.State.CREATED);
-        File[] old = shotDir().listFiles();
-        if (old != null) for (File f : old) f.delete();
+        root.addView(view, 0, p);
+        applyColors();
     }
 
     @NonNull
@@ -95,6 +113,7 @@ final class NativeCamera implements LifecycleOwner {
 
     void start(boolean useFront) {
         stop();
+        newView();
         wanted = true;
         front = useFront;
         final int mine = ++session;
@@ -171,7 +190,6 @@ final class NativeCamera implements LifecycleOwner {
         preview.setSurfaceProvider(view.getSurfaceProvider());
         camera = provider.bindToLifecycle(this, sel, preview, capture);
 
-        view.getPreviewStreamState().removeObservers(this);
         view.getPreviewStreamState().observe(this, s -> {
             if (mine != session || ready || s != PreviewView.StreamState.STREAMING) return;
             ready = true;
@@ -255,12 +273,17 @@ final class NativeCamera implements LifecycleOwner {
 
     /** 미리보기 색감: 4x5 색 행렬 (쉼표로 구분한 숫자 20개). 저장되는 사진에는 영향이 없어요 */
     void filter(float[] m) {
-        if (m == null || m.length != 20) {
+        colors = m != null && m.length == 20 ? m : null;
+        applyColors();
+    }
+
+    private void applyColors() {
+        if (colors == null) {
             view.setLayerType(View.LAYER_TYPE_NONE, null);
             return;
         }
         Paint paint = new Paint();
-        paint.setColorFilter(new ColorMatrixColorFilter(new ColorMatrix(m)));
+        paint.setColorFilter(new ColorMatrixColorFilter(new ColorMatrix(colors)));
         view.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
     }
 
