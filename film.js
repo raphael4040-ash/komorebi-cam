@@ -214,7 +214,8 @@
     const NT = 1 << 16;
     const noise = new Float32Array(NT);
     for (let i = 0; i < NT; i++) noise[i] = gaussFrom(rand);
-    const fineAmp = [0, 4, 6.5, 9][grainLevel] * look.grain;
+    // 화질을 덮지 않는 세기. 예전 값(4, 6.5, 9)은 굵은 입자와 겹치면 잔무늬가 다 뭉개졌어요
+    const fineAmp = [0, 1.2, 2.2, 4][grainLevel] * look.grain;
     let nIdx = Math.floor(rand() * NT);
     const nStep = 7919; // 소수로 건너뛰어 무늬가 반복돼 보이지 않게
 
@@ -414,7 +415,7 @@
     const g = makeCanvas(gw, gh);
     const gctx = g.getContext('2d');
     const img = gctx.createImageData(gw, gh);
-    const amp = [0, 26, 38, 52][grainLevel] * look.grain;
+    const amp = [0, 6, 11, 22][grainLevel] * look.grain;
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const v = 128 + gaussFrom(rand) * amp;
@@ -892,5 +893,50 @@
     });
   }
 
-  global.FILM = { LOOKS, LENSES, render, drawStamp, stampText, drawPreviewFx, lookCss, doubleExpose };
+  // CSS 필터 글을 같은 뜻의 4x5 색 행렬로 바꿔요 (앱의 폰 카메라 미리보기용).
+  // tint: 부드러운 빛(soft-light)으로 덧칠하던 색. 중간 밝기에서 같은 만큼 바뀌도록 색마다 곱해요
+  function cssMatrix(css, tint, tintAlpha) {
+    let m = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0]; // 3행 5열 (알파 행은 마지막에)
+    const mul = (a, b) => { // a를 b 다음에 적용
+      const o = new Array(15);
+      for (let y = 0; y < 3; y++) for (let x = 0; x < 5; x++) {
+        let v = x === 4 ? a[y * 5 + 4] : 0;
+        for (let k = 0; k < 3; k++) v += a[y * 5 + k] * b[k * 5 + x];
+        o[y * 5 + x] = v;
+      }
+      return o;
+    };
+    const rows = (a) => [a[0], a[1], a[2], 0, 0, a[3], a[4], a[5], 0, 0, a[6], a[7], a[8], 0, 0];
+    const re = /([a-z-]+)\(([-\d.]+)(deg)?\)/g;
+    let t;
+    while ((t = re.exec(css))) {
+      const fn = t[1], v = parseFloat(t[2]);
+      let f = null;
+      if (fn === 'brightness') f = [v, 0, 0, 0, 0, 0, v, 0, 0, 0, 0, 0, v, 0, 0];
+      else if (fn === 'contrast') { const c = 127.5 * (1 - v); f = [v, 0, 0, 0, c, 0, v, 0, 0, c, 0, 0, v, 0, c]; }
+      else if (fn === 'saturate') f = rows([.213 + .787 * v, .715 - .715 * v, .072 - .072 * v, .213 - .213 * v, .715 + .285 * v, .072 - .072 * v, .213 - .213 * v, .715 - .715 * v, .072 + .928 * v]);
+      else if (fn === 'grayscale') { const k = 1 - Math.min(1, v); f = rows([.2126 + .7874 * k, .7152 - .7152 * k, .0722 - .0722 * k, .2126 - .2126 * k, .7152 + .2848 * k, .0722 - .0722 * k, .2126 - .2126 * k, .7152 - .7152 * k, .0722 + .9278 * k]); }
+      else if (fn === 'sepia') { const k = 1 - Math.min(1, v); f = rows([.393 + .607 * k, .769 - .769 * k, .189 - .189 * k, .349 - .349 * k, .686 + .314 * k, .168 - .168 * k, .272 - .272 * k, .534 - .534 * k, .131 + .869 * k]); }
+      else if (fn === 'hue-rotate') {
+        const c = Math.cos(v * Math.PI / 180), n = Math.sin(v * Math.PI / 180);
+        f = rows([.213 + c * .787 - n * .213, .715 - c * .715 - n * .715, .072 - c * .072 + n * .928,
+          .213 - c * .213 + n * .143, .715 + c * .285 + n * .140, .072 - c * .072 - n * .283,
+          .213 - c * .213 - n * .787, .715 - c * .715 + n * .715, .072 + c * .928 + n * .072]);
+      }
+      if (f) m = mul(f, m);
+    }
+    const c = /rgba\(([\d.]+),([\d.]+),([\d.]+),([\d.]+)\)/.exec(tint || '');
+    if (c) {
+      const a = Number(c[4]) * (typeof tintAlpha === 'number' ? tintAlpha : 1);
+      const g = [1, 2, 3].map((i) => {
+        const s = Number(c[i]) / 255;
+        const mid = s <= 0.5 ? 0.5 - (1 - 2 * s) * 0.25 : 0.5 + (2 * s - 1) * (Math.SQRT1_2 - 0.5);
+        return 1 + a * (mid / 0.5 - 1);
+      });
+      m = mul([g[0], 0, 0, 0, 0, 0, g[1], 0, 0, 0, 0, 0, g[2], 0, 0], m);
+    }
+    return [...m, 0, 0, 0, 1, 0];
+  }
+
+  global.FILM = { LOOKS, LENSES, render, drawStamp, stampText, drawPreviewFx, lookCss, cssMatrix, doubleExpose };
 })(window);

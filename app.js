@@ -68,6 +68,7 @@
     lens: 'none',       // 렌즈 효과: none, vignette, soft, toy
     photoSize: 'large', // 저장 크기: normal(긴 변 2048), large(3072), max(4096)
     hqCapture: true,    // 폰 사진 모드로 최대 해상도 받기
+    nativeCam: true,    // 앱(APK)에서 폰 카메라로 직접 찍기
     realZoom: true,     // 카메라 움직임 권한을 받아 카메라 자체 줌 쓰기
     ptzDenied: false    // 그 권한을 거절해서 다시 묻지 않을 때
   };
@@ -138,6 +139,115 @@
     $('closeInapp').addEventListener('click', () => $('inapp').classList.add('hidden'));
   })();
 
+  // ---------- 앱(APK)의 폰 카메라 ----------
+  // 웹의 카메라는 영상용이라 화면도 사진도 흐려요. 앱에서는 폰 카메라를 직접 켜서
+  // 미리보기는 웹 화면 뒤에 깔고(뷰파인더 자리를 투명하게 비워요), 사진은 카메라의 사진 모드로 받아요.
+  const NATIVE_CAM = !!NATIVE && typeof NATIVE.camStart === 'function';
+  const nat = { on: false, broken: false, info: null, wait: null, shot: null };
+  const useNativeCam = () => NATIVE_CAM && S.nativeCam && !nat.broken;
+  // 지금 찍을 수 있는 상태인지 (앱 카메라는 video를 쓰지 않아요)
+  const camLive = () => !!stream && (nat.on || !!video.videoWidth);
+  window.komorebiCam = (ev) => {
+    if (!ev) return;
+    if (ev.type === 'opening') { if (nat.wait) nat.wait.opening(); return; }
+    if (ev.type === 'ready') { if (nat.wait) nat.wait.done(ev); return; }
+    if (ev.type === 'error') {
+      if (nat.wait) { nat.wait.done(ev); return; }
+      if (!nat.on) return;
+      stopCamera();
+      syncTools();
+      applyPreview();
+      showCamMsg('카메라가 꺼졌어요.\n다른 앱이 카메라를 쓰고 있다면 닫고 "카메라 다시 켜기"를 눌러 주세요.', true);
+      return;
+    }
+    if ((ev.type === 'photo' || ev.type === 'photoError') && nat.shot) {
+      const done = nat.shot;
+      nat.shot = null;
+      done(ev);
+    }
+  };
+  // 켜질 때까지 기다려요. { type: 'ready' | 'error' | 'aborted' }
+  function openNative() {
+    return new Promise((resolve) => {
+      let timer = 0;
+      const w = {
+        opening() { clearTimeout(timer); timer = setTimeout(() => w.done({ type: 'error', code: 'timeout' }), 9000); },
+        done(ev) {
+          if (nat.wait !== w) return;
+          clearTimeout(timer);
+          nat.wait = null;
+          resolve(ev);
+        }
+      };
+      nat.wait = w;
+      syncHole();
+      sendFilter();
+      NATIVE.camStart(S.facing);
+    });
+  }
+  function closeNative() {
+    if (!NATIVE_CAM) return;
+    if (nat.wait) nat.wait.done({ type: 'aborted' });
+    if (nat.shot) { const d = nat.shot; nat.shot = null; d({ type: 'photoError', detail: 'closed' }); }
+    if (nat.on || document.documentElement.classList.contains('native-cam')) {
+      nat.on = false;
+      nat.info = null;
+      document.documentElement.classList.remove('native-cam');
+    }
+    try { NATIVE.camStop(); } catch (e) { /* 그냥 둠 */ }
+  }
+  // 앱 카메라로 한 장. { blob, info } 또는 null
+  async function shootNative(flash) {
+    if (nat.shot) return null;
+    const ev = await new Promise((resolve) => {
+      const t = setTimeout(() => { if (nat.shot) { nat.shot = null; resolve({ type: 'photoError' }); } }, 30000); // 어두운 곳에서 플래시까지 쓰면 몇 초 걸려요
+      nat.shot = (e) => { clearTimeout(t); resolve(e); };
+      NATIVE.camShoot(!!flash);
+    });
+    if (ev.type !== 'photo') return null;
+    const b64 = NATIVE.camPhoto(String(ev.id));
+    if (!b64) return null;
+    const bin = atob(b64);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return { blob: new Blob([u8], { type: 'image/jpeg' }), info: { via: ev.via, w: ev.w, h: ev.h } };
+  }
+  // 받은 사진을 현상할 수 있게 풀어요 (사진에 적힌 방향대로 바로 세워져요)
+  async function decodeShot(blob, cap) {
+    const bmp = await decodeCapped(blob, cap);
+    const c = snapshotSource(bmp, bmp.width, bmp.height, 1, cap);
+    bmp.close && bmp.close();
+    return c;
+  }
+  // 뷰파인더가 있는 자리를 앱에 알려 줘서 미리보기를 딱 맞춰요
+  let holeKey = '';
+  function syncHole() {
+    if (!NATIVE_CAM) return;
+    const b = finder.getBoundingClientRect();
+    const key = [b.left, b.top, b.width, b.height, window.innerWidth].map((v) => v.toFixed(2)).join('|');
+    if (key === holeKey || !b.width) return;
+    holeKey = key;
+    const h = $('camHole').style;
+    h.left = b.left + 'px'; h.top = b.top + 'px'; h.width = b.width + 'px'; h.height = b.height + 'px';
+    NATIVE.camLayout(b.left, b.top, b.width, b.height, window.innerWidth);
+  }
+  if (NATIVE_CAM) {
+    if (window.ResizeObserver) new ResizeObserver(syncHole).observe(finder);
+    window.addEventListener('scroll', syncHole, { passive: true });
+    window.addEventListener('resize', syncHole);
+    setInterval(() => { if (nat.on && !document.hidden) syncHole(); }, 300); // 안내 배너가 열리고 닫힐 때 등
+  }
+  // 미리보기 색감은 CSS 필터 대신 같은 뜻의 색 행렬로 보내요
+  let filterKey = '';
+  function sendFilter() {
+    if (!NATIVE_CAM) return;
+    const m = FILM.cssMatrix(previewCss(), currentLook().tint, Math.min(1, strengthOf(S.look)));
+    const csv = m.map((v) => v.toFixed(4)).join(',');
+    if (csv === filterKey) return;
+    filterKey = csv;
+    NATIVE.camFilter(csv);
+  }
+
   // ---------- 카메라 ----------
   let stream = null;
   let track = null;
@@ -159,6 +269,7 @@
     cancelCountdown();
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null;
+    closeNative();
     releaseAwake();
     clearTimeout(focusReset);
     track = null;
@@ -167,13 +278,26 @@
   }
 
   // 켜는 중에 앞뒤나 렌즈를 또 바꾸면, 다 켜진 뒤 마지막에 고른 카메라로 다시 켜요
-  const camKey = () => [S.facing, S.lensId, S.realZoom].join('|');
+  const camKey = () => [S.facing, S.lensId, S.realZoom, S.nativeCam].join('|');
   let startedKey = '';
   async function startCamera() {
     if (starting) return;
     starting = true;
     startedKey = camKey();
     try {
+      if (useNativeCam()) {
+        showCamMsg('카메라를 켜는 중이에요…', false);
+        stopCamera();
+        const ev = await openNative();
+        if (ev.type === 'aborted' || document.hidden) { stopCamera(); return; }
+        if (ev.type === 'ready') { nativeStarted(ev); return; }
+        if (ev.code === 'denied') throw { name: 'NotAllowedError' };
+        if (ev.code === 'busy') throw { name: 'NotReadableError' };
+        // 앱 카메라를 못 켜는 폰이면 예전 방식(웹 카메라)으로 켜요
+        nat.broken = true;
+        closeNative();
+        setTimeout(() => toast('폰 카메라를 직접 켜지 못해서 웹 카메라로 찍어요. 화질이 떨어질 수 있어요', 4200), 600);
+      }
       if (!window.isSecureContext) {
         showCamMsg('카메라는 https 주소에서만 켜져요.\n아래 버튼으로 사진을 찍어 불러올 수는 있어요.', false);
         return;
@@ -257,6 +381,22 @@
     }
   }
 
+  function nativeStarted(info) {
+    nat.on = true;
+    nat.info = info;
+    stream = { getTracks: () => [] };
+    track = null;
+    imageCapture = null;
+    isFront = info.facing === 'user';
+    video.dataset.mirror = isFront ? '1' : '';
+    document.documentElement.classList.add('native-cam');
+    hideCamMsg();
+    readCaps();
+    keepAwake();
+    lenses = [];
+    syncTools();
+  }
+
   // 다른 앱이나 전화가 카메라를 가져가면 화면이 멈춘 채로 있지 않고 다시 켜는 버튼을 보여 줘요
   function watchEnded(t) {
     t.addEventListener('ended', () => {
@@ -280,7 +420,13 @@
     let c = {};
     try { c = (track && track.getCapabilities) ? track.getCapabilities() : {}; } catch (e) { c = {}; }
     const range = (r) => (r && typeof r.max === 'number' && r.max > r.min) ? r : null;
-    caps = {
+    caps = nat.on ? {
+      // 폰 카메라의 진짜 줌, 노출, 플래시
+      zoom: { min: Math.min(1, nat.info.zoomMin || 1), max: Math.max(1, nat.info.zoomMax || 1), step: 0.1 },
+      torch: !!nat.info.flash,
+      exposure: range({ min: nat.info.evMin, max: nat.info.evMax, step: nat.info.evStep }),
+      focus: ['single-shot']
+    } : {
       zoom: range(c.zoom),
       torch: !!c.torch,
       exposure: range(c.exposureCompensation),
@@ -323,6 +469,11 @@
   }
 
   function applyTrack(c) {
+    if (nat.on) {
+      if ('zoom' in c) NATIVE.camZoom(c.zoom);
+      if ('exposureCompensation' in c) NATIVE.camExposure(c.exposureCompensation);
+      return Promise.resolve();
+    }
     if (!track || !track.applyConstraints) return Promise.resolve();
     return track.applyConstraints({ advanced: [c] }).catch(() => {});
   }
@@ -396,9 +547,22 @@
       ? navigator.mediaDevices.getSupportedConstraints() : {};
     return !!sc.pointsOfInterest && caps.focus && caps.focus.length > 0;
   }
+  function showFocusRing(x, y) {
+    const ring = $('focusRing');
+    ring.style.left = x + 'px';
+    ring.style.top = y + 'px';
+    ring.classList.remove('hidden', 'on'); void ring.offsetWidth; ring.classList.add('on');
+    clearTimeout(focusReset);
+  }
   function focusAt(clientX, clientY) {
-    if (!stream || !video.videoWidth) return;
+    if (!camLive()) return;
     const r = finder.getBoundingClientRect();
+    if (nat.on) {
+      NATIVE.camFocus((clientX - r.left) / r.width, (clientY - r.top) / r.height);
+      showFocusRing(clientX - r.left, clientY - r.top);
+      focusReset = setTimeout(() => $('focusRing').classList.add('hidden'), 1800);
+      return;
+    }
     if (!focusSupported()) {
       if (!focusWarned) { focusWarned = true; toast('이 휴대폰은 웹에서 터치 초점을 쓸 수 없어서 자동 초점으로 찍혀요'); }
       return;
@@ -414,14 +578,10 @@
     const y = clamp((vh / 2 + dy / k) / vh, 0, 1);
     const mode = caps.focus.includes('single-shot') ? 'single-shot' : caps.focus.includes('continuous') ? 'continuous' : caps.focus[0];
     applyTrack({ pointsOfInterest: [{ x, y }], focusMode: mode });
-    const ring = $('focusRing');
-    ring.style.left = (clientX - r.left) + 'px';
-    ring.style.top = (clientY - r.top) + 'px';
-    ring.classList.remove('hidden', 'on'); void ring.offsetWidth; ring.classList.add('on');
-    clearTimeout(focusReset);
+    showFocusRing(clientX - r.left, clientY - r.top);
     // 잠시 뒤 다시 자동 초점으로
     focusReset = setTimeout(() => {
-      ring.classList.add('hidden');
+      $('focusRing').classList.add('hidden');
       if (caps.focus.includes('continuous')) applyTrack({ focusMode: 'continuous' });
     }, 5000);
   }
@@ -519,6 +679,7 @@
   $('zoomBtn').addEventListener('click', () => {
     const r = zoomRange();
     // 초광각이 있는 폰은 1보다 작은 배율(예: 0.6×)도 돼요
+    if (r.max <= r.min + 0.05) return;
     const steps = [...(r.min < 0.95 ? [Math.round(r.min * 10) / 10] : []), 1, 2, 3, 5].filter((s) => s >= r.min - 0.001 && s <= r.max);
     const next = steps.find((s) => s > zoom + 0.05);
     setZoom(next !== undefined ? next : r.min);
@@ -699,9 +860,14 @@
       for (let i = 0; i < d.length; i += 4) {
         // 대략 가우스 분포
         const n = (Math.random() + Math.random() + Math.random() - 1.5) * 1.4;
-        const v = 128 + n * 70;
-        d[i] = d[i + 1] = d[i + 2] = v;
-        d[i + 3] = 255;
+        if (nat.on) {
+          // 앱 카메라 화면은 웹 뒤에 있어서 겹치기(overlay)가 안 돼요. 희고 검은 반투명 점으로 비슷하게
+          d[i] = d[i + 1] = d[i + 2] = n > 0 ? 255 : 0;
+          d[i + 3] = Math.min(255, Math.abs(n) * 110);
+        } else {
+          d[i] = d[i + 1] = d[i + 2] = 128 + n * 70;
+          d[i + 3] = 255;
+        }
       }
       g.putImageData(img, 0, 0);
       tiles.push(c);
@@ -713,8 +879,10 @@
     grainTimer = 0;
     const ctx = fxGrain.getContext('2d');
     if (!grainActive()) { ctx.clearRect(0, 0, fxGrain.width, fxGrain.height); fxGrain.style.opacity = 0; return; }
-    if (!grainTiles) grainTiles = makeGrainTiles();
-    const w = Math.max(1, Math.round(finder.clientWidth)), h = Math.max(1, Math.round(finder.clientHeight));
+    if (!grainTiles || grainTiles.native !== nat.on) { grainTiles = makeGrainTiles(); grainTiles.native = nat.on; }
+    // 화면 픽셀에 가깝게 그려야 입자가 고와요 (CSS 픽셀로 그리면 3배로 커져서 화면이 거칠어 보여요)
+    const gk = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(finder.clientWidth * gk)), h = Math.max(1, Math.round(finder.clientHeight * gk));
     if (fxGrain.width !== w || fxGrain.height !== h) { fxGrain.width = w; fxGrain.height = h; }
     const tile = grainTiles[(Math.random() * grainTiles.length) | 0];
     const pat = ctx.createPattern(tile, 'repeat');
@@ -724,7 +892,7 @@
     ctx.fillStyle = pat;
     ctx.fillRect(0, 0, w + 128, h + 128);
     ctx.restore();
-    fxGrain.style.opacity = ([0, 0.22, 0.32, 0.45][S.grain] || 0) * (currentLook().grain || 1);
+    fxGrain.style.opacity = ([0, 0.07, 0.12, 0.22][S.grain] || 0) * (currentLook().grain || 1);
     grainTimer = setTimeout(() => requestAnimationFrame(grainFrame), 90);
   }
   function startGrain() { if (!grainTimer && grainActive()) grainFrame(); else if (!grainActive()) grainFrame(); }
@@ -736,10 +904,14 @@
     hb.classList.toggle('on', !!halfFirst);
   }
 
-  function applyPreview() {
+  function previewCss() {
     const b = swBright();
     const soft = S.lens === 'soft' ? ' contrast(.92) brightness(1.03)' : '';
-    video.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look)) + soft + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
+    return FILM.lookCss(currentLook(), strengthOf(S.look)) + soft + (Math.abs(b - 1) > 0.001 ? ` brightness(${b.toFixed(3)})` : '');
+  }
+  function applyPreview() {
+    video.style.filter = nat.on ? '' : previewCss();
+    sendFilter();
     dxGhost.style.filter = FILM.lookCss(currentLook(), strengthOf(S.look));
     // 색을 따로 덧칠해야 비슷해 보이는 필름 (푸른 밤 등)
     const tint = $('lookTint');
@@ -852,6 +1024,17 @@
   bindSwitch('saveOriginalOn', 'saveOriginal');
   bindSwitch('volumeShutterOn', 'volumeShutter');
   bindSwitch('hqCaptureOn', 'hqCapture');
+  if (NATIVE_CAM) {
+    $('nativeCamRow').classList.remove('hidden');
+    $('nativeCamHint').classList.remove('hidden');
+    $('nativeCamOn').addEventListener('change', (e) => {
+      S.nativeCam = e.target.checked;
+      nat.broken = false; // 다시 켜면 한 번 더 시도해요
+      save();
+      syncUI();
+      startCamera();
+    });
+  } else if (NATIVE) $('updateAppHint').classList.remove('hidden');
   if (NATIVE) {
     $('volumeRow').classList.remove('hidden');
     $('autoSaveLabel').textContent = '찍을 때마다 갤러리에 자동 저장';
@@ -896,6 +1079,8 @@
     setSeg('photoSize', S.photoSize);
     $('hqCaptureOn').checked = S.hqCapture;
     $('realZoomOn').checked = S.realZoom;
+    $('nativeCamOn').checked = S.nativeCam;
+    $('webCamRows').classList.toggle('hidden', NATIVE_CAM && S.nativeCam); // 폰 카메라로 직접 찍을 때는 필요 없는 설정
     syncPresetState();
     setSeg('grain', S.grain);
     setSeg('strength', strengthOf(S.look));
@@ -1095,7 +1280,7 @@
   }
   // 다시 현상용으로 남길 부분: 현상할 때와 똑같이 화면비대로 가운데를 잘라 사진 크기로 줄여요.
   // 좌우 반전과 밝기는 현상할 때 넣으니 여기서는 그대로 둬요
-  const SRC_QUALITY = 0.85;
+  const SRC_QUALITY = 0.9;
   function cropForKeep(src, opts) {
     const aspect = opts.aspect || 0.75;
     let cw = src.width, ch = src.width / aspect;
@@ -1161,7 +1346,7 @@
       setTimeout(async () => {
         try {
           const out = FILM.render(source, source.width, source.height, Object.assign({}, opts, { seed }));
-          const raw = await toBlob(out, 0.92);
+          const raw = await toBlob(out, 0.95);
           const blob = await withPhotoDate(raw, photoDate);
           const k = 360 / Math.max(out.width, out.height);
           const t = document.createElement('canvas');
@@ -1171,7 +1356,7 @@
           tctx.imageSmoothingQuality = 'high';
           tctx.drawImage(out, 0, 0, t.width, t.height);
           const thumbBlob = await toBlob(t, 0.8);
-          resolve({ blob, thumb: thumbBlob });
+          resolve({ blob, thumb: thumbBlob, w: out.width, h: out.height });
         } catch (e) { reject(e); }
       }, 60);
     });
@@ -1228,7 +1413,7 @@
     return withPhotoDate(await toBlob(c, 0.92), when);
   }
 
-  async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null, aspect = 0.75, seed = 0, withOriginal = false, countRoll = false } = {}) {
+  async function takeFrom(src, w, h, { mirror = false, zoom: z = 1, bright = 1, photoDate = null, aspect = 0.75, seed = 0, withOriginal = false, countRoll = false, info = null } = {}) {
     busy = true;
     shutter.disabled = true;
     const when = photoDate || new Date();
@@ -1243,7 +1428,7 @@
       seed = seed || newSeed();
       const dev = await develop(source, opts, seed, when);
       const name = fileName(when);
-      const record = { name, created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb };
+      const record = { name, created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb, shot: Object.assign({ outW: dev.w, outH: dev.h }, info) };
       // 나중에 색감, 스탬프, 프레임을 바꿔 다시 현상할 수 있게 효과 넣기 전 사진도 앨범에 둬요.
       // 사진에 실제로 들어가는 부분만, 사진과 같은 크기로 잘라 두면 화질은 같고 용량은 절반쯤이에요
       let keep = source;
@@ -1280,12 +1465,12 @@
     const keepMirror = shot.mirrorShown && S.mirrorFront;
     if (!shot.rot) {
       return takeFrom(shot.frame, shot.frame.width, shot.frame.height, {
-        mirror: keepMirror, bright: shot.bright, aspect: r, seed, withOriginal: S.saveOriginal, countRoll: true
+        mirror: keepMirror, bright: shot.bright, aspect: r, seed, withOriginal: S.saveOriginal, countRoll: true, info: shot.info
       });
     }
     const up = orient(shot.frame, shot.mirrorShown, shot.rot, shot.mirrorShown && !S.mirrorFront);
     const aspect = (shot.rot === 90 || shot.rot === 270) ? 1 / r : r;
-    return takeFrom(up, up.width, up.height, { mirror: false, bright: shot.bright, aspect, seed, withOriginal: S.saveOriginal, countRoll: true });
+    return takeFrom(up, up.width, up.height, { mirror: false, bright: shot.bright, aspect, seed, withOriginal: S.saveOriginal, countRoll: true, info: shot.info });
   }
 
   // 가운데를 잘라 한 칸 만들기
@@ -1376,9 +1561,16 @@
     if (flash === 'flash') settings.fillLightMode = 'flash';
     // 플래시를 안 켰는데 폰이 알아서 터뜨리지 않도록
     else if (flash === 'off' && Array.isArray(fl) && fl.includes('off')) settings.fillLightMode = 'off';
+    // 크기를 따로 말하지 않으면 브라우저가 폰의 사진 크기 목록에서 맨 앞 것을 골라요. 작은 크기가 맨 앞인 폰도 있어서 가장 큰 크기를 달라고 해요
+    const big = {};
+    const mw = photoCaps && photoCaps.imageWidth, mh = photoCaps && photoCaps.imageHeight;
+    if (mw && mh && mw.max > 0 && mh.max > 0) { big.imageWidth = mw.max; big.imageHeight = mh.max; }
+    const ic = imageCapture;
     let blob;
     try {
-      blob = await withTimeout(imageCapture.takePhoto(settings), 6000);
+      const p = ic.takePhoto(Object.assign({}, big, settings));
+      // 크기를 받아 주지 않는 폰이면 크기 없이 한 번 더
+      blob = await withTimeout(big.imageWidth ? p.catch(() => ic.takePhoto(settings)) : p, 6000);
     } catch (e) {
       hqFailures++;
       imageCapture = null;
@@ -1395,6 +1587,8 @@
     hqFailures = 0;
     // 화면에 보이던 범위와 같게 잘라요 (영상과 사진의 가로세로 비율이 다른 폰이 있어요)
     const out = transformPhoto(bmp, best, z * best.scale, sourceCap(), ref.width / ref.height);
+    const size = (await jpegSize(blob)) || { w: bmp.width, h: bmp.height };
+    out.shotInfo = { via: 'photo', w: size.w, h: size.h };
     bmp.close && bmp.close();
     return out;
   }
@@ -1518,17 +1712,19 @@
   function screenFlash(on) { $('screenFlash').classList.toggle('on', on); }
 
   async function capture() {
-    if (busy || !stream || !video.videoWidth) return;
+    if (busy || !camLive()) return;
     busy = true;
     const wantLight = S.flash && caps.torch;
     // 고화질 촬영이면 손전등 대신 폰의 진짜 플래시를 터뜨려요 (안 되는 폰은 예전처럼 손전등)
     let realFlash = false;
-    if (wantLight && S.hqCapture && !isFront) {
+    if (nat.on) realFlash = wantLight;
+    else if (wantLight && S.hqCapture && !isFront) {
       try { realFlash = await photoFlashReady(); } catch (e) { realFlash = false; }
     }
     let useTorch = wantLight && !realFlash;
     const useScreen = S.flash && !caps.torch && isFront;
     let frame = null;
+    let info = null;
     try {
       if (useTorch) { await applyTrack({ torch: true }); await sleep(450); }
       if (useScreen) { screenFlash(true); await sleep(280); }
@@ -1538,14 +1734,23 @@
         f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
       }
       if (navigator.vibrate) navigator.vibrate(25);
-      // 이 순간의 화면을 바로 떠 둬요 (고화질 사진이 안 오면 이걸 써요)
-      frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
-      if (S.hqCapture) {
+      if (nat.on) {
+        const slow = setTimeout(() => toast('사진을 담는 중이에요…', 0), 700);
+        const got = await shootNative(realFlash);
+        clearTimeout(slow);
+        hideToast();
+        if (got) { frame = await decodeShot(got.blob, sourceCap()); info = got.info; }
+      } else {
+        // 이 순간의 화면을 바로 떠 둬요 (고화질 사진이 안 오면 이걸 써요)
+        frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
+        info = { via: 'video', w: video.videoWidth, h: video.videoHeight };
+      }
+      if (!nat.on && S.hqCapture) {
         const slow = setTimeout(() => toast('고화질로 담는 중이에요…', 0), 500);
         const hi = await takeHiRes(frame, digitalZoom(), realFlash ? 'flash' : useTorch ? 'torch' : 'off').catch(() => null);
         clearTimeout(slow);
         hideToast();
-        if (hi) frame = hi;
+        if (hi) { frame = hi; info = hi.shotInfo; }
         else if (realFlash && stream) {
           // 진짜 플래시 사진이 안 오면 손전등을 켜고 화면에서 떠요
           useTorch = true;
@@ -1562,7 +1767,7 @@
       busy = false;
     }
     if (!frame) { alert('사진을 찍지 못했어요. 다시 눌러 주세요.'); return; }
-    const shot = { frame, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright() };
+    const shot = { frame, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright(), info };
     const seed = nextSeed;
     let rec;
     if (dxOn()) {
@@ -1584,7 +1789,7 @@
         return;
       }
       clearDx();
-      rec = await developShot({ frame: merged, mirrorShown: a.mirrorShown, rot: shot.rot, bright: (a.bright + shot.bright) / 2 }, seed);
+      rec = await developShot({ frame: merged, mirrorShown: a.mirrorShown, rot: shot.rot, bright: (a.bright + shot.bright) / 2, info: shot.info }, seed);
     } else if (S.aspect === 'half') {
       const panel = cropPanel(frame, ASPECTS.half, shot.mirrorShown && S.mirrorFront);
       if (!halfFirst) {
@@ -1600,7 +1805,7 @@
         : composeHalf(brighten(first.panel, first.bright), brighten(panel, shot.bright), sourceCap());
       halfFirst = null;
       rec = await takeFrom(both, both.width, both.height, {
-        mirror: false, bright: same ? shot.bright : 1, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal, countRoll: true
+        mirror: false, bright: same ? shot.bright : 1, aspect: both.width / both.height, seed, withOriginal: S.saveOriginal, countRoll: true, info: shot.info
       });
       if (rec) HalfKeep.clear();
       else halfFirst = first; // 사진을 못 만들었으면 첫 칸은 남겨 둬요
@@ -1744,7 +1949,7 @@
   let holdTimer = 0;
   let burst = null;
   let skipClick = false;
-  function canBurst() { return !!stream && !!video.videoWidth && !busy && !countdown && S.aspect !== 'half' && !dxOn() && !burstBusy && rollLeft() > 0; }
+  function canBurst() { return camLive() && !busy && !countdown && S.aspect !== 'half' && !dxOn() && !burstBusy && rollLeft() > 0; }
   let burstBusy = false;
   shutter.addEventListener('pointerdown', () => {
     clearTimeout(holdTimer);
@@ -1765,11 +1970,26 @@
     shutter.classList.add('counting');
     const grab = () => {
       if (!burst) return;
-      if (!stream || !video.videoWidth) { stopBurst(); return; } // 찍는 중에 카메라가 꺼졌어요
+      if (!camLive()) { stopBurst(); return; } // 찍는 중에 카메라가 꺼졌어요
       if (burst.shots.length >= Math.min(BURST_MAX, rollLeft())) { stopBurst(); return; }
       if (S.sound) Sound.shutter();
       const f = $('flash');
       f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
+      if (nat.on) {
+        // 앱 카메라는 연속 촬영도 사진 모드로 찍어요. 메모리를 아끼려고 현상할 때 한 장씩 풀어요
+        const b = burst;
+        const meta = { mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright() };
+        b.pending = shootNative(false).then((got) => {
+          if (got) {
+            b.shots.push(Object.assign({ blob: got.blob, info: got.info }, meta));
+            if (burst === b) toast(`연속 촬영 ${b.shots.length}장`, 0);
+          }
+          if (burst !== b) return;
+          if (!got) { stopBurst(); return; }
+          b.t = setTimeout(grab, 60);
+        });
+        return;
+      }
       // 메모리를 아끼려고 연속 촬영은 조금 작게 떠 둬요
       const frame = snapshotSource(video, video.videoWidth, video.videoHeight, digitalZoom());
       const k = Math.min(1, 2048 / Math.max(frame.width, frame.height));
@@ -1779,7 +1999,7 @@
         small.width = Math.round(frame.width * k); small.height = Math.round(frame.height * k);
         small.getContext('2d').drawImage(frame, 0, 0, small.width, small.height);
       }
-      burst.shots.push({ frame: small, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright() });
+      burst.shots.push({ frame: small, mirrorShown: !!video.dataset.mirror, rot: holdRot, bright: swBright(), info: { via: 'video', w: video.videoWidth, h: video.videoHeight } });
       toast(`연속 촬영 ${burst.shots.length}장`, 0);
       burst.t = setTimeout(grab, 330);
     };
@@ -1793,8 +2013,12 @@
     shutter.classList.remove('counting');
     burstBusy = true;
     let last = null;
+    if (b.pending) await b.pending.catch(() => {}); // 손을 뗄 때 찍고 있던 한 장까지 담아요
     for (let i = 0; i < b.shots.length; i++) {
       toast(`현상 중 ${i + 1}/${b.shots.length}`, 0);
+      if (b.shots[i].blob) {
+        try { b.shots[i].frame = await decodeShot(b.shots[i].blob, Math.min(sourceCap(), 4096)); } catch (e) { continue; }
+      }
       const rec = await developShot(b.shots[i], nextSeed);
       nextSeed = newSeed();
       b.shots[i] = null;
@@ -1822,8 +2046,8 @@
     if (skipClick) { skipClick = false; return; }
     if (burstBusy) return;
     if (countdown) { cancelCountdown(); return; }
-    if (stream && video.videoWidth && rollLeft() <= 0 && !halfFirst && !dxFirst) { askNewRoll(true); return; }
-    if (!stream || !video.videoWidth) {
+    if (camLive() && rollLeft() <= 0 && !halfFirst && !dxFirst) { askNewRoll(true); return; }
+    if (!camLive()) {
       $('captureInput').click();
       return;
     }
@@ -2070,6 +2294,16 @@
     openSheet('result');
   }
 
+  // 어떻게 찍혔는지 (화질 문제를 확인할 때 써요)
+  const VIA_LABEL = { native: '폰 카메라로 찍음', screen: '사진 촬영이 안 돼서 화면을 저장함', photo: '웹 사진 모드로 찍음', video: '웹 영상 화면으로 찍음' };
+  function shotText(s) {
+    if (!s) return '';
+    const mp = (s.w * s.h / 1e6);
+    const from = s.via ? `${VIA_LABEL[s.via] || ''} ${s.w}×${s.h}${mp >= 1 ? ` (${mp.toFixed(1)}MP)` : ''}` : '';
+    const out = s.outW ? `저장 ${s.outW}×${s.outH}` : '';
+    return [from, out].filter(Boolean).join(' · ');
+  }
+
   function showAt(i) {
     if (i < 0 || i >= viewList.length) return;
     viewIdx = i;
@@ -2096,6 +2330,7 @@
     const d = new Date(rec.date || rec.created);
     $('resultTitle').textContent = viewList.length > 1 ? `${i + 1} / ${viewList.length}` : '찍은 사진';
     $('resultDate').textContent = `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+    $('shotInfo').textContent = shotText(rec.shot);
   }
 
   $('prevBtn').addEventListener('click', () => showAt(viewIdx - 1));
@@ -2143,6 +2378,7 @@
       const dev = await develop(src.source, src.opts, src.seed, new Date(rec.date || rec.created));
       rec.blob = dev.blob;
       rec.thumb = dev.thumb;
+      rec.shot = Object.assign({}, rec.shot, { outW: dev.w, outH: dev.h });
       if (rec.dev) rec.dev = { opts: src.opts, seed: src.seed };
       await Album.put(rec);
       showAt(viewIdx);
@@ -2238,6 +2474,7 @@
       const record = {
         name: rec.name.replace(/(_re\d*)?\.jpg$/, '') + '_re.jpg',
         created: Date.now(), date: when.getTime(), blob: dev.blob, thumb: dev.thumb,
+        shot: Object.assign({}, rec.shot, { outW: dev.w, outH: dev.h }),
         src: rec.src || await toBlob(cropForKeep(entry.source, opts), SRC_QUALITY), dev: { opts, seed }
       };
       const added = await Album.add(record);

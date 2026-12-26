@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- 앱(APK)에서 폰 카메라 미리보기가 비쳐 보이는 자리. 바깥쪽만 배경색으로 칠해요 -->
+  <div id="camHole" class="cam-hole" aria-hidden="true"></div>
   <!-- 인앱 브라우저 안내 -->
   <div id="inapp" class="banner hidden">
     <p>이 앱 안의 브라우저에서는 카메라가 막힐 수 있어요. Chrome에서 열어 주세요.</p>
@@ -209,6 +211,13 @@
           </div>
         </div>
         <small class="hint">크게는 보통보다 화소가 약 2배, 최고는 약 4배예요. 클수록 현상이 오래 걸리고 앱 안 앨범 용량도 더 써요.</small>
+        <div class="row hidden" id="nativeCamRow">
+          <span>폰 카메라로 직접 찍기</span>
+          <label class="switch"><input type="checkbox" id="nativeCamOn"><span></span></label>
+        </div>
+        <small class="hint hidden" id="nativeCamHint">켜 두면 화면도 사진도 폰 카메라 화질 그대로 받아서 필름 효과를 입혀요. 화면이 까맣게 나오거나 이상할 때만 꺼 주세요. 끄면 웹 카메라로 찍어서 화질이 떨어져요.</small>
+        <small class="hint warn hidden" id="updateAppHint">지금 앱은 예전 버전이라 웹 카메라로 찍혀서 화질이 떨어져요. <a href="https://github.com/raphael4040-ash/komorebi-cam/releases/latest/download/komorebi-cam.apk">새 앱을 내려받아</a> 지금 앱 위에 그대로 설치해 주세요. 사진과 설정은 남아요.</small>
+        <div id="webCamRows">
         <div class="row">
           <span>폰 사진 모드로 찍기 (최대 해상도)</span>
           <label class="switch"><input type="checkbox" id="hqCaptureOn"><span></span></label>
@@ -219,6 +228,7 @@
           <label class="switch"><input type="checkbox" id="realZoomOn"><span></span></label>
         </div>
         <small class="hint">켜면 카메라를 켤 때 "카메라 사용 및 이동" 권한을 물어요. 허용하면 휴대폰 카메라 자체 줌으로 확대해서 덜 흐려져요. 안 되는 폰이거나 권한을 거절하면 지금처럼 화면을 키우는 방식으로 확대해요.</small>
+        </div>
       </section>
 
       <section>
@@ -347,6 +357,7 @@
         <a id="saveOrigBtn" class="link-btn hidden">원본 저장</a>
         <button id="deleteBtn" class="link-btn danger">앱에서 지우기</button>
       </div>
+      <p class="foot shot-info" id="shotInfo"></p>
       <p class="foot" id="saveHint">저장하면 Download 폴더에 들어가요. 자동 저장이 켜져 있으면 찍을 때 이미 저장돼 있어요. 공유를 누르면 갤러리 앱에 바로 넣을 수도 있어요. 사진에 찍은 날짜가 들어 있어서 갤러리에서도 그날 사진으로 정리돼요.</p>
     </div>
   </div>
