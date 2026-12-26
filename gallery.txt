@@ -1,0 +1,2 @@
+total 380
+-rwxrwx--- 1 u0_a170 media_rw 384963 2026-12-26 14:46 komorebi_20261226_144548.jpg

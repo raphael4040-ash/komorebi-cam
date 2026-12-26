@@ -1,0 +1,9 @@
+12-26 14:45:32.767   523   555 I ActivityManager: Start proc 4885:com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0/u0i1 for  {io.github.raphael4040ash.komorebi/org.chromium.content.app.SandboxedProcessService0:0}
+12-26 14:45:32.779  4802  4881 W chromium: [WARNING:dns_config_service_android.cc(115)] Failed to read DnsConfig.
+12-26 14:45:32.816  4802  4880 E chromium: [ERROR:simple_version_upgrade.cc(152)] Failed to write a new fake index.
+12-26 14:45:32.817  4802  4879 E chromium: [ERROR:simple_file_enumerator.cc(21)] opendir /data/user/0/io.github.raphael4040ash.komorebi/cache/WebView/Default/HTTP Cache/Code Cache/js: No such file or directory (2)
+12-26 14:45:32.817  4802  4879 E chromium: [ERROR:simple_index_file.cc(614)] Could not reconstruct index from disk
+12-26 14:45:32.904  4885  4885 I cr_WebViewApkApp: Launched version=113.0.5672.136 minSdkVersion=29 isBundle=false processName=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+12-26 14:45:36.017  4366  5001 I cr_CronetUrlRequestContext: destroyNativeStreamLocked org.chromium.net.impl.CronetBidirectionalStream@3d05429
+12-26 14:45:45.720  4885  4927 I chromium: [INFO:audio_latency.cc(179)] audioHardwareBufferSize = 4360
+12-26 14:45:46.041  4802  4802 D ImageCapture: takePictureInternal

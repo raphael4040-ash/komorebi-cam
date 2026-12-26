@@ -1,0 +1,9 @@
+V2 Signer: certificate SHA-256 digest: c3dd3df2fd8795cba6c68f8430d2cd4f0fdb51ba2c344327c05347324af800ed
+package: name='io.github.raphael4040ash.komorebi' versionCode='4' versionName='1.0.4' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+V2 Signer: certificate SHA-256 digest: c3dd3df2fd8795cba6c68f8430d2cd4f0fdb51ba2c344327c05347324af800ed
+package: name='io.github.raphael4040ash.komorebi' versionCode='5' versionName='1.1.5' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+    versionName=1.1.5
