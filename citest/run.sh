@@ -1,14 +1,16 @@
 set -x
 sudo chmod 666 /dev/kvm || true
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+export ANDROID_AVD_HOME="$HOME/avd"; mkdir -p "$ANDROID_AVD_HOME"
 IMG="system-images;android-34;google_apis;x86_64"
 yes | sdkmanager --install emulator "$IMG" > /tmp/sdk.log 2>&1 || tail -20 /tmp/sdk.log
 echo no | avdmanager create avd -n t -k "$IMG" -d pixel_6 --force
-CFG=$(find ~/.android ~/.config -name config.ini -path "*t.avd*" 2>/dev/null | head -1); echo "$CFG"
+CFG=$(find "$ANDROID_AVD_HOME" -name config.ini -path "*t.avd*" 2>/dev/null | head -1); echo "$CFG"
 sed -i '/hw.camera/d' "$CFG"; printf 'hw.camera.back=virtualscene\nhw.camera.front=emulated\nhw.ramSize=4096\n' >> "$CFG"
 (python3 -m http.server 8123 > /tmp/http.log 2>&1 &)
 (emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back virtualscene -camera-front emulated > out/emu.log 2>&1 &)
 timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+adb devices | grep -q emulator || exit 1
 sleep 8
 adb reverse tcp:8123 tcp:8123
 P=io.github.raphael4040ash.komorebi

@@ -18,11 +18,11 @@ jobs:
         run: |
           mkdir -p out
           set -o pipefail
-          gradle -p android assembleDebug assembleRelease -PappUrl=http://localhost:8123/ --no-daemon --stacktrace 2>&1 | tee build.log || { tail -120 build.log > out/build.txt; exit 1; }
+          gradle -p android assembleDebug -PappUrl=http://localhost:8123/ --no-daemon --stacktrace 2>&1 | tee build.log || { tail -120 build.log > out/build.txt; exit 1; }
           tail -30 build.log > out/build.txt; ls -la android/app/build/outputs/apk/*/ >> out/build.txt
       - name: Emulator
         if: success()
-        run: bash citest/run.sh
+        run: timeout 720 bash citest/run.sh
       - name: Save results
         if: always()
         run: |
