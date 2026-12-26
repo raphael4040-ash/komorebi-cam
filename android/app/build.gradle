@@ -15,7 +15,13 @@ android {
         // 34로 두면 안드로이드 15에서도 화면이 상태 표시줄 아래로 밀려 들어가지 않아요
         targetSdk 34
         versionCode buildNo
-        versionName "1.0.${buildNo}"
+        versionName "1.1.${buildNo}"
+        // 앱이 여는 웹 주소. 시험할 때만 -PappUrl=... 로 바꿔요
+        buildConfigField 'String', 'APP_URL', "\"${project.findProperty('appUrl') ?: 'https://raphael4040-ash.github.io/komorebi-cam/'}\""
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     signingConfigs {
@@ -43,4 +49,13 @@ android {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
     }
+}
+
+dependencies {
+    // 폰 카메라를 직접 쓰기 위한 구글 공식 라이브러리
+    def camerax = '1.4.2'
+    implementation "androidx.camera:camera-core:$camerax"
+    implementation "androidx.camera:camera-camera2:$camerax"
+    implementation "androidx.camera:camera-lifecycle:$camerax"
+    implementation "androidx.camera:camera-view:$camerax"
 }

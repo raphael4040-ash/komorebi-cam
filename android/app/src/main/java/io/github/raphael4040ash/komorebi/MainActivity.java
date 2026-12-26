@@ -29,9 +29,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -40,20 +45,26 @@ import java.util.List;
 /**
  * こもれび カメラ 안드로이드 앱.
  * 웹앱(GitHub Pages)을 그대로 열고, 웹에서 못 하는 것만 여기서 해요:
- * 갤러리에 바로 저장, 볼륨 버튼 셔터, 공유, 카메라 권한, 화면 꺼짐 막기.
+ * 폰 카메라로 직접 찍기(NativeCamera), 갤러리에 바로 저장, 볼륨 버튼 셔터, 공유, 카메라 권한, 화면 꺼짐 막기.
  * 웹 쪽을 고치면 앱을 다시 설치하지 않아도 다음에 열 때 바뀐 대로 보여요.
  */
 public class MainActivity extends Activity {
 
-    static final String APP_URL = "https://raphael4040-ash.github.io/komorebi-cam/";
+    // 앱이 여는 웹 주소. build.gradle에 있어요
+    static final String APP_URL = BuildConfig.APP_URL;
     static final String OFFLINE_URL = "file:///android_asset/offline.html";
     static final String ALBUM_DIR = "Komorebi";
 
     private static final int REQ_CAMERA = 1;
     private static final int REQ_STORAGE = 2;
     private static final int REQ_FILE = 3;
+    private static final int REQ_NATIVE_CAMERA = 4;
 
     private WebView web;
+    private NativeCamera cam;
+    private boolean pendingFront = false;
+    private int camRequest = 0; // 권한 창이 떠 있는 동안 웹이 카메라를 껐는지 알기 위한 번호
+    private int pendingRequest = -1;
     private PermissionRequest pendingPermission;
     private ValueCallback<Uri[]> fileCallback;
     private volatile String currentUrl = "";
@@ -66,8 +77,14 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#1C1A17"));
-        setContentView(web);
+        // 웹 화면은 투명하게 두고, 그 뒤에 폰 카메라 미리보기를 깔아요 (웹 페이지가 뷰파인더 자리만 비워 둬요)
+        web.setBackgroundColor(Color.TRANSPARENT);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#1C1A17"));
+        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        cam = new NativeCamera(this, root, this::camEvent);
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -94,6 +111,31 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        cam.setVisible(true);
+    }
+
+    @Override
+    protected void onStop() {
+        cam.setVisible(false);
+        super.onStop();
+    }
+
+    // 카메라 소식을 웹에 알려요
+    private void camEvent(JSONObject event) {
+        runOnUiThread(() -> {
+            if (web != null) web.evaluateJavascript("window.komorebiCam && window.komorebiCam(" + event + ")", null);
+        });
+    }
+
+    private void camDenied() {
+        try {
+            camEvent(new JSONObject().put("type", "error").put("code", "denied").put("wasReady", false));
+        } catch (Exception ignored) { }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         web.onResume();
@@ -107,7 +149,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cam.destroy();
         if (web != null) web.destroy();
+        web = null;
         super.onDestroy();
     }
 
@@ -160,6 +204,9 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             currentUrl = url == null ? "" : url;
             if (!isAppUrl(currentUrl)) volumeShutter = false;
+            // 새 페이지는 카메라를 스스로 다시 켜요
+            camRequest++;
+            cam.stop();
         }
 
         @Override
@@ -250,6 +297,13 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_NATIVE_CAMERA) {
+            if (pendingRequest != camRequest) return; // 그 사이 웹이 카메라를 껐거나 다시 켰어요
+            pendingRequest = -1;
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start(pendingFront);
+            else camDenied();
+            return;
+        }
         if (code == REQ_CAMERA && pendingPermission != null) {
             boolean ok = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
             if (ok) pendingPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
@@ -454,6 +508,104 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setVolumeShutter(boolean on) {
             volumeShutter = on && allowed();
+        }
+
+        // ---------- 폰 카메라로 직접 찍기. 결과는 window.komorebiCam(소식)으로 알려요 ----------
+
+        @JavascriptInterface
+        public void camStart(String facing) {
+            final boolean front = "user".equals(facing);
+            runOnUiThread(() -> {
+                if (!allowed()) return;
+                camRequest++;
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    cam.start(front);
+                    return;
+                }
+                pendingFront = front;
+                pendingRequest = camRequest;
+                // 안드로이드 9 이하는 갤러리 저장 권한도 같이 물어봐요
+                if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_NATIVE_CAMERA);
+                } else {
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_NATIVE_CAMERA);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void camStop() {
+            runOnUiThread(() -> {
+                camRequest++;
+                cam.stop();
+            });
+        }
+
+        /** 뷰파인더 자리 (CSS 픽셀). pageWidth로 화면 픽셀 배율을 구해요 */
+        @JavascriptInterface
+        public void camLayout(double x, double y, double w, double h, double pageWidth) {
+            runOnUiThread(() -> {
+                if (!allowed() || pageWidth <= 0 || web == null) return;
+                double k = web.getWidth() / pageWidth;
+                int l = (int) Math.floor(x * k), t = (int) Math.floor(y * k);
+                cam.layout(l, t, (int) Math.ceil((x + w) * k) - l, (int) Math.ceil((y + h) * k) - t);
+            });
+        }
+
+        /** 미리보기 색감: 숫자 20개를 쉼표로. 빈 문자열이면 원래 색 */
+        @JavascriptInterface
+        public void camFilter(String csv) {
+            float[] m = null;
+            try {
+                String[] a = csv == null ? new String[0] : csv.split(",");
+                if (a.length == 20) {
+                    m = new float[20];
+                    for (int i = 0; i < 20; i++) m[i] = Float.parseFloat(a[i].trim());
+                }
+            } catch (NumberFormatException e) {
+                m = null;
+            }
+            final float[] v = m;
+            runOnUiThread(() -> { if (allowed()) cam.filter(v); });
+        }
+
+        @JavascriptInterface
+        public void camZoom(double ratio) {
+            runOnUiThread(() -> { if (allowed()) cam.zoom((float) ratio); });
+        }
+
+        @JavascriptInterface
+        public void camExposure(double ev) {
+            runOnUiThread(() -> { if (allowed()) cam.exposure(ev); });
+        }
+
+        @JavascriptInterface
+        public void camFocus(double x, double y) {
+            runOnUiThread(() -> { if (allowed()) cam.focus((float) x, (float) y); });
+        }
+
+        @JavascriptInterface
+        public void camShoot(boolean flash) {
+            runOnUiThread(() -> { if (allowed()) cam.shoot(flash); });
+        }
+
+        /** 찍은 사진 파일을 base64로 건네고 지워요. 없으면 빈 문자열 */
+        @JavascriptInterface
+        public String camPhoto(String id) {
+            if (!allowed()) return "";
+            File f = cam.shotFile(id);
+            if (f == null || !f.exists()) return "";
+            try (FileInputStream in = new FileInputStream(f)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream((int) f.length());
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+            } catch (Exception e) {
+                return "";
+            } finally {
+                f.delete();
+            }
         }
 
         /** 인터넷 없이 처음 열었을 때 다시 시도 */

@@ -486,3 +486,17 @@ a.link-btn { text-decoration: none; }
   border: 1px solid var(--line); background: none; color: var(--muted);
   font-size: 16px; cursor: pointer;
 }
+
+/* 앱(APK)에서 폰 카메라로 직접 찍을 때: 뷰파인더 자리만 투명하게 비워 뒤의 카메라가 비쳐 보여요 */
+.cam-hole { display: none; }
+html.native-cam, html.native-cam body { background: transparent; }
+html.native-cam .cam-hole {
+  display: block; position: fixed; z-index: -1; border-radius: 6px; pointer-events: none;
+  box-shadow: 0 0 0 200vmax var(--bg);
+}
+html.native-cam .finder { background: transparent; }
+html.native-cam .finder video, html.native-cam .finder .look-tint { display: none; }
+/* 투명한 자리 위에서는 섞기가 안 돼서 그냥 얹어요 */
+html.native-cam .finder canvas.fx-leak, html.native-cam .finder canvas.fx-grain, html.native-cam .finder img.dx-ghost { mix-blend-mode: normal; }
+.shot-info:empty { display: none; }
+.hint.warn, .hint.warn a { color: var(--accent); }

@@ -86,7 +86,7 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk komorebi-cam.apk
           TAG="apk-${{ github.run_number }}"
           gh release create "$TAG" komorebi-cam.apk \
-            --title "こもれび カメラ 앱 1.0.${{ github.run_number }}" \
+            --title "こもれび カメラ 앱 1.1.${{ github.run_number }}" \
             --notes "휴대폰에서 komorebi-cam.apk 를 눌러 내려받고 설치하세요. 예전 버전이 있으면 그 위에 덮어 설치돼요." \
             --latest
 

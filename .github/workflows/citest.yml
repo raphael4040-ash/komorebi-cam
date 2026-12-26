@@ -1,0 +1,32 @@
+name: Emulator test
+on:
+  push:
+    branches: [native-cam]
+permissions:
+  contents: write
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - name: Build
+        run: |
+          mkdir -p out
+          set -o pipefail
+          gradle -p android assembleDebug assembleRelease -PappUrl=http://localhost:8123/ --no-daemon --stacktrace 2>&1 | tee build.log || { tail -120 build.log > out/build.txt; exit 1; }
+          tail -30 build.log > out/build.txt; ls -la android/app/build/outputs/apk/*/ >> out/build.txt
+      - name: Emulator
+        if: success()
+        run: bash citest/run.sh
+      - name: Save results
+        if: always()
+        run: |
+          mkdir -p /tmp/res && cp -r out/. /tmp/res/ || true
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan res && git rm -rfq --cached . && git clean -fdxq -e out || true
+          rm -rf ./* ; cp -r /tmp/res/. . ; git add -A . ; git commit -qm "test results ${{ github.run_number }}" ; git push -f origin HEAD:native-cam-results
